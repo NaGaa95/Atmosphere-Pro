@@ -82,7 +82,8 @@ namespace ams::kern {
 
     constexpr inline uintptr_t CtrLayoutAliasCodeRegionStart = 0x00100000;
     constexpr inline uintptr_t CtrLayoutCodeRegionStart      = 0x40000000;
-    constexpr inline uintptr_t CtrLayoutCodeRegionEnd        = 0x80000000;
+    constexpr inline uintptr_t CtrLayoutCodeRegionEnd        = 0x70000000;
+    constexpr inline size_t    CtrLayoutHeapSize             = 0x30000000;
 
     class KPageTableBase {
         NON_COPYABLE(KPageTableBase);

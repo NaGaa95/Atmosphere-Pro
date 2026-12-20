@@ -633,7 +633,7 @@ namespace ams::ldr {
                                     std::memcmp(out_param->name, "ctr32", 5) == 0;
             if (ctr_layout) {
                 aslr_start = 0x40000000;
-                aslr_size  = 0x40000000;
+                aslr_size  = 0x30000000;
             }
             R_UNLESS(total_size <= aslr_size, svc::ResultOutOfMemory());
 

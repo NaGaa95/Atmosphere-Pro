@@ -414,6 +414,21 @@ namespace ams::kern {
                 }
             }
 
+            /* 3DS ("ctr32") layout: place the 768 MiB heap at 0x70000000-0xA0000000 and expand the
+             * alias region to 1.5 GiB (0xA0000000-0x100000000) so 3DS emulators have room for
+             * 256 MiB guest FCRAM plus a ~1.1-1.25 GiB dedicated GPU pool for HD texture packs. */
+            if (m_ctr_layout && address_space_width == 32 && num_regions == 2 && alias_region_size > 0 && heap_region_size > 0) {
+                const KProcessAddress ctr_large_start = KProcessAddress(CtrLayoutCodeRegionEnd);
+                const KProcessAddress ctr_large_end   = m_alias_code_region_end;
+                const size_t ctr_heap_size            = std::min(heap_region_size, CtrLayoutHeapSize);
+                if (GetInteger(ctr_large_end) > GetInteger(ctr_large_start) + ctr_heap_size) {
+                    m_region_starts[RegionType_Heap]  = ctr_large_start;
+                    m_region_ends[RegionType_Heap]    = ctr_large_start + ctr_heap_size;
+                    m_region_starts[RegionType_Alias] = m_region_ends[RegionType_Heap];
+                    m_region_ends[RegionType_Alias]   = ctr_large_end;
+                }
+            }
+
             /* Declare helpers to check that regions are inside our address space. */
             const KProcessAddress process_code_last = process_code_end - 1;
             auto IsInAddressSpace = [&](KProcessAddress addr) ALWAYS_INLINE_LAMBDA { return m_address_space_start <= addr && addr <= m_address_space_end; };
