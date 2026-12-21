@@ -114,8 +114,13 @@ namespace ams::svc {
     constexpr inline uintptr_t AddressMap42End   = AddressMemoryRegion42Size;
     constexpr inline size_t    AddressMap42Size  = AddressMap42End - AddressMap42Start;
 
-    constexpr inline bool HasAutorunLowWindow(u64 program_id) {
-        return program_id == UINT64_C(0x0548EABB35576000);
+    constexpr inline bool HasAutorunLowWindow(u64 program_id, const char *name = nullptr) {
+        if (program_id == UINT64_C(0x0548EABB35576000)) {
+            return true;
+        }
+        return name != nullptr &&
+               name[0] == 'l' && name[1] == 'o' && name[2] == 'w' &&
+               name[3] == '3' && name[4] == '9';
     }
 
     constexpr inline u64 AutorunNativeAddressStart = UINT64_C(0x100000000);

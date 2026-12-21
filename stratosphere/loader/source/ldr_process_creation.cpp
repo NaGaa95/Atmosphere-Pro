@@ -605,7 +605,7 @@ namespace ams::ldr {
                     case svc::CreateProcessParameterFlag_AddressSpace64Bit39:
                         aslr_start = svc::AddressMap39Start;
                         aslr_size  = svc::AddressMap39Size;
-                        if (svc::HasAutorunLowWindow(out_param->program_id)) {
+                        if (svc::HasAutorunLowWindow(out_param->program_id, out_param->name)) {
                             aslr_start = svc::AutorunNativeAddressStart;
                             aslr_size  = svc::AddressMap39End - aslr_start;
                         }

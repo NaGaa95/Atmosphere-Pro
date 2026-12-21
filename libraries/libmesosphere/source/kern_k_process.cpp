@@ -423,7 +423,7 @@ namespace ams::kern {
         /* Setup page table. */
         {
             const bool from_back = (params.flags & ams::svc::CreateProcessParameterFlag_EnableAslr) == 0;
-            R_TRY(m_page_table.Initialize(static_cast<ams::svc::CreateProcessParameterFlag>(GetPageTableFlags(params)), from_back, pool, params.code_address, code_size, m_system_resource, res_limit, this->GetSlabIndex(), ams::svc::HasAutorunLowWindow(params.program_id)));
+            R_TRY(m_page_table.Initialize(static_cast<ams::svc::CreateProcessParameterFlag>(GetPageTableFlags(params)), from_back, pool, params.code_address, code_size, m_system_resource, res_limit, this->GetSlabIndex(), ams::svc::HasAutorunLowWindow(params.program_id, params.name)));
         }
         ON_RESULT_FAILURE_2 { m_page_table.Finalize(); };
 
