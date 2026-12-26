@@ -15,6 +15,7 @@
  */
 #include <exosphere.hpp>
 #include "fusee_ini.hpp"
+#include "fusee_fatal.hpp"
 #include "fusee_malloc.hpp"
 #include "fs/fusee_fs_api.hpp"
 
@@ -191,6 +192,59 @@ namespace ams::nxboot {
         }
 
 
+    }
+
+    bool ParseIniSafe(IniSectionList &out_sections, const char *ini_path) {
+        const auto result = ParseIniFile(out_sections, ini_path);
+        if (result == ParseIniResult_Success) {
+            return true;
+        } else if (result == ParseIniResult_NoFile) {
+            return false;
+        } else {
+            ShowFatalError("Failed to parse %s!\n", ini_path);
+        }
+    }
+
+    u32 ParseHexInteger(const char *s) {
+        u32 x = 0;
+        if (s[0] == '0' && s[1] == 'x') {
+            s += 2;
+        }
+
+        while (true) {
+            const char c = *(s++);
+
+            if (c == '\x00') {
+                return x;
+            } else {
+                x <<= 4;
+
+                if ('0' <= c && c <= '9') {
+                    x |= (c - '0');
+                } else if ('a' <= c && c <= 'f') {
+                    x |= (c - 'a') + 10;
+                } else if ('A' <= c && c <= 'F') {
+                    x |= (c - 'A') + 10;
+                }
+            }
+        }
+    }
+
+    u32 ParseDecimalInteger(const char *s) {
+        u32 x = 0;
+        while (true) {
+            const char c = *(s++);
+
+            if (c == '\x00') {
+                return x;
+            } else {
+                x *= 10;
+
+                if ('0' <= c && c <= '9') {
+                    x += c - '0';
+                }
+            }
+        }
     }
 
 }

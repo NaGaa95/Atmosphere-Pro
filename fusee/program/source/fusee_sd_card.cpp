@@ -20,6 +20,8 @@ namespace ams::nxboot {
 
     namespace {
 
+        constinit bool g_is_initialized = false;
+
         constexpr inline auto SdCardPort = sdmmc::Port_SdCard0;
 
         constexpr inline const uintptr_t APB = secmon::MemoryRegionPhysicalDeviceApbMisc.GetAddress();
@@ -68,6 +70,9 @@ namespace ams::nxboot {
     }
 
     Result InitializeSdCard() {
+        /* If we've already initialized, we don't need to do anything. */
+        R_SUCCEED_IF(g_is_initialized);
+
         /* Perform initial pinmux config to enable sd card access. */
         ConfigureInitialSdCardPinmux();
 
@@ -78,15 +83,23 @@ namespace ams::nxboot {
         sdmmc::SetSdCardWorkBuffer(SdCardPort, g_sd_work_buffer, sizeof(g_sd_work_buffer));
 
         /* Activate the SD card. */
-        R_RETURN(sdmmc::Activate(SdCardPort));
+        R_TRY(sdmmc::Activate(SdCardPort));
+
+        g_is_initialized = true;
+        R_SUCCEED();
     }
 
     void FinalizeSdCard() {
-        /* Deactivate the SD card. */
-        sdmmc::Deactivate(SdCardPort);
+        /* It's not used if everything is stored on the eMMC. */
+        if (g_is_initialized) {
+            /* Deactivate the SD card. */
+            sdmmc::Deactivate(SdCardPort);
 
-        /* Finalize the SD card. */
-        sdmmc::Finalize(SdCardPort);
+            /* Finalize the SD card. */
+            sdmmc::Finalize(SdCardPort);
+
+            g_is_initialized = false;
+        }
     }
 
     Result CheckSdCardConnection(sdmmc::SpeedMode *out_sm, sdmmc::BusWidth *out_bw) {

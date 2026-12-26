@@ -15,21 +15,34 @@
  */
 #include <exosphere.hpp>
 #include "diskio_cpp.h"
+#include "../fusee_mmc.hpp"
 #include "../fusee_sd_card.hpp"
 #include "../fusee_emummc.hpp"
 
 bool diskio_read_sd_card(void *dst, size_t size, size_t sector_index, size_t sector_count) {
-    return R_SUCCEEDED(::ams::nxboot::ReadSdCard(dst, size, sector_index, sector_count));
+    return R_SUCCEEDED(::ams::nxboot::ReadEmusd(dst, size, sector_index, sector_count));
 }
 
 bool diskio_write_sd_card(size_t sector_index, size_t sector_count, const void *src, size_t size) {
-    return R_SUCCEEDED(::ams::nxboot::WriteSdCard(sector_index, sector_count, src, size));
+    return R_SUCCEEDED(::ams::nxboot::WriteEmusd(sector_index, sector_count, src, size));
 }
 
 bool diskio_read_system(void *dst, size_t size, size_t sector_index, size_t sector_count) {
-    return false;
+    return R_SUCCEEDED(::ams::nxboot::ReadMmc(dst, size, ::ams::sdmmc::MmcPartition_UserData, sector_index, sector_count));
 }
 
 bool diskio_write_system(size_t sector_index, size_t sector_count, const void *src, size_t size) {
-    return false;
+    return R_SUCCEEDED(::ams::nxboot::WriteMmc(::ams::sdmmc::MmcPartition_UserData, sector_index, sector_count, src, size));
+}
+
+bool diskio_read_physical_sd_card(void *dst, size_t size, size_t sector_index, size_t sector_count) {
+    return R_SUCCEEDED(::ams::nxboot::ReadSdCard(dst, size, sector_index, sector_count));
+}
+
+bool diskio_write_physical_sd_card(size_t sector_index, size_t sector_count, const void *src, size_t size) {
+    return R_SUCCEEDED(::ams::nxboot::WriteSdCard(sector_index, sector_count, src, size));
+}
+
+bool diskio_read_boot(void *dst, size_t size, size_t sector_index, size_t sector_count) {
+    return R_SUCCEEDED(::ams::nxboot::ReadBootStorage(dst, size, sector_index, sector_count));
 }

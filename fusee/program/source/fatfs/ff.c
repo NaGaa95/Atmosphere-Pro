@@ -513,9 +513,9 @@ static const BYTE LfnOfs[] = {1,3,5,7,9,14,16,18,20,22,24,28,30};   /* FAT: Offs
 
 #if FF_USE_LFN == 1     /* LFN enabled with static working buffer */
 #if FF_FS_EXFAT
-static BYTE DirBuf[MAXDIRB(FF_MAX_LFN)];    /* Directory entry block scratchpad buffer */
+static BYTE DirBuf[2][MAXDIRB(FF_MAX_LFN)]; /* Directory entry block scratchpad buffer */
 #endif
-static WCHAR LfnBuf[FF_MAX_LFN + 1];        /* LFN working buffer */
+static WCHAR LfnBuf[2][FF_MAX_LFN + 1];     /* LFN working buffer */
 #define DEF_NAMBUF
 #define INIT_NAMBUF(fs)
 #define FREE_NAMBUF()
@@ -3591,9 +3591,10 @@ static FRESULT mount_volume (   /* FR_OK(0): successful, !=0: an error occurred 
     fs->fs_type = (BYTE)fmt;/* FAT sub-type */
     fs->id = ++Fsid;        /* Volume mount ID */
 #if FF_USE_LFN == 1
-    fs->lfnbuf = LfnBuf;    /* Static LFN working buffer */
+    /* sdmc: may be stored in files on another drive, these get opened while it's using its buffers */
+    fs->lfnbuf = LfnBuf[vol == DRIVE_SD ? 0 : 1];   /* Static LFN working buffer */
 #if FF_FS_EXFAT
-    fs->dirbuf = DirBuf;    /* Static directory block scratchpad buuffer */
+    fs->dirbuf = DirBuf[vol == DRIVE_SD ? 0 : 1];   /* Static directory block scratchpad buuffer */
 #endif
 #endif
 #if FF_FS_RPATH != 0

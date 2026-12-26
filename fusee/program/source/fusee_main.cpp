@@ -15,6 +15,7 @@
  */
 #include <exosphere.hpp>
 #include "fusee_display.hpp"
+#include "fusee_emummc.hpp"
 #include "sein/fusee_secure_initialize.hpp"
 #include "sdram/fusee_sdram.hpp"
 #include "mtc/fusee_mtc.hpp"
@@ -81,13 +82,12 @@ namespace ams::nxboot {
         /* Initialize cache. */
         hw::InitializeDataCache();
 
-        /* Initialize SD card. */
-        {
-            Result result = InitializeSdCard();
-            if (R_FAILED(result)) {
-                ShowFatalError("Failed to initialize the SD card: 0x%08" PRIx32 "\n", result.GetValue());
-            }
-        }
+        /* Read the emummc/emusd configuration. */
+        ReadEmummcConfiguration();
+
+        /* Initialize SD card, or the emusd. */
+        /* NOTE: sdmc:/ accessible past this point. */
+        InitializeEmusd(GetEmummcConfiguration());
 
         /* Mount SD card. */
         if (!fs::MountSdCard()) {

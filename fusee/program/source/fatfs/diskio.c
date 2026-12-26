@@ -57,6 +57,10 @@ DRESULT disk_read (
             return diskio_read_sd_card(buff, count * 512, sector, count) ? RES_OK : RES_ERROR;
         case DRIVE_SYS:
             return diskio_read_system(buff, count * 512, sector, count) ? RES_OK : RES_ERROR;
+        case DRIVE_SD_PHYSICAL:
+            return diskio_read_physical_sd_card(buff, count * 512, sector, count) ? RES_OK : RES_ERROR;
+        case DRIVE_BOOT:
+            return diskio_read_boot(buff, count * 512, sector, count) ? RES_OK : RES_ERROR;
         default:
             return RES_PARERR;
     }
@@ -82,6 +86,10 @@ DRESULT disk_write (
             return diskio_write_sd_card(sector, count, buff, count * 512) ? RES_OK : RES_ERROR;
         case DRIVE_SYS:
             return diskio_write_system(sector, count, buff, count * 512) ? RES_OK : RES_ERROR;
+        case DRIVE_SD_PHYSICAL:
+            return diskio_write_physical_sd_card(sector, count, buff, count * 512) ? RES_OK : RES_ERROR;
+        case DRIVE_BOOT:
+            return RES_WRPRT;
         default:
             return RES_PARERR;
     }

@@ -20,6 +20,8 @@ namespace ams::nxboot {
 
     namespace {
 
+        constinit bool g_is_initialized = false;
+
         constexpr inline auto MmcPort = sdmmc::Port_Mmc0;
 
         alignas(0x10) constinit u8 g_mmc_work_buffer[sdmmc::MmcWorkBufferSize];
@@ -40,6 +42,9 @@ namespace ams::nxboot {
     }
 
     Result InitializeMmc() {
+        /* If we've already initialized, we don't need to do anything. */
+        R_SUCCEED_IF(g_is_initialized);
+
         /* Initialize the mmc. */
         sdmmc::Initialize(MmcPort);
 
@@ -47,7 +52,23 @@ namespace ams::nxboot {
         sdmmc::SetMmcWorkBuffer(MmcPort, g_mmc_work_buffer, sizeof(g_mmc_work_buffer));
 
         /* Activate the mmc. */
-        R_RETURN(sdmmc::Activate(MmcPort));
+        R_TRY(sdmmc::Activate(MmcPort));
+
+        g_is_initialized = true;
+        R_SUCCEED();
+    }
+
+    void FinalizeMmc() {
+        if (g_is_initialized) {
+            /* Deactivate the mmc. */
+            sdmmc::Deactivate(MmcPort);
+
+            /* Finalize the mmc. */
+            sdmmc::Finalize(MmcPort);
+
+            g_mmc_partition  = sdmmc::MmcPartition_Unknown;
+            g_is_initialized = false;
+        }
     }
 
     Result CheckMmcConnection(sdmmc::SpeedMode *out_sm, sdmmc::BusWidth *out_bw) {

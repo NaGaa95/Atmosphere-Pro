@@ -20,7 +20,16 @@
 
 namespace ams::nxboot {
 
+    void ReadEmummcConfiguration();
+    const secmon::EmummcConfiguration &GetEmummcConfiguration();
+
+    void InitializeEmusd(const secmon::EmummcConfiguration &emummc_cfg);
     void InitializeEmummc(bool emummc_enabled, const secmon::EmummcConfiguration &emummc_cfg);
+
+    Result ReadBootStorage(void *dst, size_t size, size_t sector_index, size_t sector_count);
+
+    Result ReadEmusd(void *dst, size_t size, size_t sector_index, size_t sector_count);
+    Result WriteEmusd(size_t sector_index, size_t sector_count, const void *src, size_t size);
 
     Result ReadBoot0(s64 offset, void *dst, size_t size);
     Result ReadPackage2(s64 offset, void *dst, size_t size);

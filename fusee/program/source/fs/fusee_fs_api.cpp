@@ -15,6 +15,7 @@
  */
 #include <exosphere.hpp>
 #include "../fatfs/ff.h"
+#include "../fusee_malloc.hpp"
 #include "fusee_fs_api.hpp"
 
 namespace ams::fs {
@@ -26,7 +27,9 @@ namespace ams::fs {
         constexpr size_t MaxFiles = 8 + 64;
         constexpr size_t MaxDirectories = 2;
 
-        constinit bool g_is_sd_mounted = false;
+        constinit bool g_is_sd_mounted          = false;
+        constinit bool g_is_physical_sd_mounted = false;
+        constinit bool g_is_sys_mounted         = false;
 
         alignas(0x10) constinit FATFS g_sd_fs = {};
 
@@ -129,6 +132,30 @@ namespace ams::fs {
         g_is_sd_mounted = false;
     }
 
+    bool MountPhysicalSdCard() {
+        if (!g_is_physical_sd_mounted) {
+            g_is_physical_sd_mounted = f_mount(static_cast<FATFS *>(nxboot::AllocateAligned(sizeof(FATFS), 0x10)), "sd:", 1) == FR_OK;
+        }
+        return g_is_physical_sd_mounted;
+    }
+
+    bool MountSystem() {
+        if (!g_is_sys_mounted) {
+            g_is_sys_mounted = f_mount(static_cast<FATFS *>(nxboot::AllocateAligned(sizeof(FATFS), 0x10)), "sys:", 1) == FR_OK;
+        }
+        return g_is_sys_mounted;
+    }
+
+    bool MountBootStorage() {
+        /* NOTE: It's only needed before sdmc: is, so it can use the same memory. */
+        AMS_ASSERT(!g_is_sd_mounted);
+        return f_mount(std::addressof(g_sd_fs), "boot:", 1) == FR_OK;
+    }
+
+    void UnmountBootStorage() {
+        f_unmount("boot:");
+    }
+
     Result GetEntryType(DirectoryEntryType *out_entry_type, bool *out_archive, const char *path) {
         /* Get the file info. */
         FILINFO info;
@@ -163,13 +190,16 @@ namespace ams::fs {
         /* Find a free file. */
         for (size_t i = 0; i < MaxFiles; ++i) {
             if (!g_files_opened[i]) {
+                /* NOTE: If sdmc: is stored in files, opening a file on it may open one of these. Don't let it use the same one. */
+                g_files_opened[i] = true;
+                ON_RESULT_FAILURE { g_files_opened[i] = false; };
+
                 /* Open the file. */
                 FIL *fp = std::addressof(g_files[i]);
                 R_TRY(TranslateFatFsError(f_open(fp, path, TranslateToFatFsMode(mode))));
 
                 /* Set the output. */
                 out_file->_handle = fp;
-                g_files_opened[i] = true;
                 g_open_modes[i] = mode;
                 R_SUCCEED();
             }

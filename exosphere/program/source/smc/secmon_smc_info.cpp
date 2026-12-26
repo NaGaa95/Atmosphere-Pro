@@ -312,8 +312,11 @@ namespace ams::secmon::smc {
                     break;
                 case ConfigItem::ExosphereEmummcType:
                     /* Get what kind of emummc this unit has active. */
-                    /* NOTE: This may return values other than 1 in the future. */
-                    args.r[1] = (GetEmummcConfiguration().IsEmummcActive() ? 1 : 0);
+                    args.r[1] = GetEmummcConfiguration().IsEmummcActive() ? GetEmummcConfiguration().emmc_cfg.base_cfg.type : EmummcType_None;
+                    break;
+                case ConfigItem::ExosphereEmusdType:
+                    /* Get what kind of emusd this unit has active. */
+                    args.r[1] = GetEmummcConfiguration().IsEmusdActive() ? GetEmummcConfiguration().sd_cfg.base_cfg.type : EmummcType_None;
                     break;
                 case ConfigItem::ExospherePayloadAddress:
                     /* Gets the physical address of the reboot payload buffer, if one exists. */
@@ -450,14 +453,14 @@ namespace ams::secmon::smc {
         const uintptr_t user_offset  = user_address % 4_KB;
 
         /* Validate arguments. */
-        /* NOTE: In the future, configuration for non-NAND storage may be implemented. */
-        SMC_R_UNLESS(mmc == EmummcMmc_Nand,                            NotSupported);
+        SMC_R_UNLESS(mmc == EmummcMmc_Nand || mmc == EmummcMmc_Sd,     NotSupported);
         SMC_R_UNLESS(user_offset + 2 * sizeof(EmummcFilePath) <= 4_KB, InvalidArgument);
 
         /* Get the emummc config. */
-        const auto &cfg = GetEmummcConfiguration();
-        static_assert(sizeof(cfg.file_cfg)     == sizeof(EmummcFilePath));
-        static_assert(sizeof(cfg.emu_dir_path) == sizeof(EmummcFilePath));
+        const auto &emummc_cfg = GetEmummcConfiguration();
+        const auto &cfg        = mmc == EmummcMmc_Nand ? emummc_cfg.emmc_cfg : emummc_cfg.sd_cfg;
+        static_assert(sizeof(cfg.file_cfg)            == sizeof(EmummcFilePath));
+        static_assert(sizeof(emummc_cfg.emu_dir_path) == sizeof(EmummcFilePath));
 
         /* Clear the output. */
         constexpr size_t InlineOutputSize = sizeof(args) - sizeof(args.r[0]);
@@ -480,11 +483,13 @@ namespace ams::secmon::smc {
                     /* No additional configuration needs to be copied. */
                     break;
                 case EmummcType_Partition:
+                case EmummcType_EmmcPartition:
                     /* Copy the partition config. */
                     static_assert(sizeof(cfg.base_cfg) + sizeof(cfg.partition_cfg) <= InlineOutputSize);
                     std::memcpy(inline_output + sizeof(cfg.base_cfg), std::addressof(cfg.partition_cfg), sizeof(cfg.partition_cfg));
                     break;
                 case EmummcType_File:
+                case EmummcType_EmmcFile:
                     /* Copy the file config. */
                     SMC_R_UNLESS(mapper.CopyToUser(user_address, std::addressof(cfg.file_cfg), sizeof(cfg.file_cfg)), InvalidArgument);
                     break;
@@ -492,7 +497,9 @@ namespace ams::secmon::smc {
             }
 
             /* Copy the redirection directory path to the user page. */
-            SMC_R_UNLESS(mapper.CopyToUser(user_address + sizeof(EmummcFilePath), std::addressof(cfg.emu_dir_path), sizeof(cfg.emu_dir_path)), InvalidArgument);
+            if (mmc == EmummcMmc_Nand) {
+                SMC_R_UNLESS(mapper.CopyToUser(user_address + sizeof(EmummcFilePath), std::addressof(emummc_cfg.emu_dir_path), sizeof(emummc_cfg.emu_dir_path)), InvalidArgument);
+            }
         }
 
         return SmcResult::Success;

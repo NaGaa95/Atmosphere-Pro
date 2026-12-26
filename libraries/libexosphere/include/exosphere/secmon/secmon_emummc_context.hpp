@@ -19,9 +19,15 @@
 namespace ams::secmon {
 
     enum EmummcType : u32 {
-        EmummcType_None      = 0,
-        EmummcType_Partition = 1,
-        EmummcType_File      = 2,
+        EmummcType_None          = 0,
+
+        /* Stored on the SD card. */
+        EmummcType_Partition     = 1,
+        EmummcType_File          = 2,
+
+        /* Stored on the eMMC. */
+        EmummcType_EmmcPartition = 3,
+        EmummcType_EmmcFile      = 4,
     };
 
     enum EmummcMmc {
@@ -50,8 +56,16 @@ namespace ams::secmon {
             return this->magic == Magic;
         }
 
-        constexpr bool IsEmummcActive() const {
+        constexpr bool IsActive() const {
             return this->IsValid() && this->type != EmummcType_None;
+        }
+
+        constexpr bool IsPartition() const {
+            return this->type == EmummcType_Partition || this->type == EmummcType_EmmcPartition;
+        }
+
+        constexpr bool IsStoredOnEmmc() const {
+            return this->type == EmummcType_EmmcPartition || this->type == EmummcType_EmmcFile;
         }
     };
     static_assert(util::is_pod<EmummcBaseConfiguration>::value);
@@ -67,23 +81,42 @@ namespace ams::secmon {
     };
     static_assert(util::is_pod<EmummcFileConfiguration>::value);
 
-    struct EmummcConfiguration {
+    struct EmummcStorageConfiguration {
         EmummcBaseConfiguration base_cfg;
         union {
             EmummcPartitionConfiguration partition_cfg;
             EmummcFileConfiguration file_cfg;
         };
-        EmummcFilePath emu_dir_path;
 
         constexpr bool IsValid() const {
             return this->base_cfg.IsValid();
         }
 
+        constexpr bool IsActive() const {
+            return this->base_cfg.IsActive();
+        }
+    };
+    static_assert(util::is_pod<EmummcStorageConfiguration>::value);
+    static_assert(sizeof(EmummcStorageConfiguration) == 0x90);
+
+    struct EmummcConfiguration {
+        /* Redirection of the eMMC (emummc). */
+        EmummcStorageConfiguration emmc_cfg;
+        EmummcFilePath emu_dir_path;
+
+        /* Redirection of the SD card (emusd). */
+        EmummcStorageConfiguration sd_cfg;
+
         constexpr bool IsEmummcActive() const {
-            return this->base_cfg.IsEmummcActive();
+            return this->emmc_cfg.IsActive();
+        }
+
+        constexpr bool IsEmusdActive() const {
+            return this->sd_cfg.IsActive();
         }
     };
     static_assert(util::is_pod<EmummcConfiguration>::value);
-    static_assert(sizeof(EmummcConfiguration) <= 0x200);
+    static_assert(AMS_OFFSETOF(EmummcConfiguration, sd_cfg) == 0x110);
+    static_assert(sizeof(EmummcConfiguration) == 0x1A0);
 
 }

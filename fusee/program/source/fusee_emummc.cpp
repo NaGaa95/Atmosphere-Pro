@@ -15,6 +15,7 @@
  */
 #include <exosphere.hpp>
 #include "fusee_emummc.hpp"
+#include "fusee_ini.hpp"
 #include "fusee_mmc.hpp"
 #include "fusee_sd_card.hpp"
 #include "fusee_fatal.hpp"
@@ -49,7 +50,11 @@ namespace ams::nxboot {
                 }
 
                 virtual Result Write(s64 offset, const void *buffer, size_t size) override {
-                    R_THROW(fs::ResultUnsupportedOperation());
+                    if (!util::IsAligned(offset, sdmmc::SectorSize) || !util::IsAligned(size, sdmmc::SectorSize)) {
+                        ShowFatalError("SdCard: unaligned access to %" PRIx64 ", size=%" PRIx64"\n", static_cast<u64>(offset), static_cast<u64>(size));
+                    }
+
+                    R_RETURN(WriteSdCard(offset / sdmmc::SectorSize, size / sdmmc::SectorSize, buffer, size));
                 }
 
                 virtual Result SetSize(s64 size) override {
@@ -64,7 +69,7 @@ namespace ams::nxboot {
 
                 virtual Result Read(s64 offset, void *buffer, size_t size) override {
                     if (!util::IsAligned(offset, sdmmc::SectorSize) || !util::IsAligned(size, sdmmc::SectorSize)) {
-                        ShowFatalError("SdCard: unaligned access to %" PRIx64 ", size=%" PRIx64"\n", static_cast<u64>(offset), static_cast<u64>(size));
+                        ShowFatalError("Mmc: unaligned access to %" PRIx64 ", size=%" PRIx64"\n", static_cast<u64>(offset), static_cast<u64>(size));
                     }
 
                     R_RETURN(ReadMmc(buffer, size, Partition, offset / sdmmc::SectorSize, size / sdmmc::SectorSize));
@@ -78,12 +83,16 @@ namespace ams::nxboot {
                     u32 num_sectors;
                     R_TRY(GetMmcMemoryCapacity(std::addressof(num_sectors), Partition));
 
-                    *out = num_sectors * sdmmc::SectorSize;
+                    *out = static_cast<s64>(num_sectors) * static_cast<s64>(sdmmc::SectorSize);
                     R_SUCCEED();
                 }
 
                 virtual Result Write(s64 offset, const void *buffer, size_t size) override {
-                    R_THROW(fs::ResultUnsupportedOperation());
+                    if (!util::IsAligned(offset, sdmmc::SectorSize) || !util::IsAligned(size, sdmmc::SectorSize)) {
+                        ShowFatalError("Mmc: unaligned access to %" PRIx64 ", size=%" PRIx64"\n", static_cast<u64>(offset), static_cast<u64>(size));
+                    }
+
+                    R_RETURN(WriteMmc(Partition, offset / sdmmc::SectorSize, size / sdmmc::SectorSize, buffer, size));
                 }
 
                 virtual Result SetSize(s64 size) override {
@@ -92,50 +101,60 @@ namespace ams::nxboot {
         };
 
         using MmcBoot0Storage = MmcPartitionStorage<sdmmc::MmcPartition_BootPartition1>;
+        using MmcBoot1Storage = MmcPartitionStorage<sdmmc::MmcPartition_BootPartition2>;
         using MmcUserStorage  = MmcPartitionStorage<sdmmc::MmcPartition_UserData>;
 
-        constinit char g_emummc_path[0x300];
+        constinit char g_emummc_path[0x100];
 
         class EmummcFileStorage : public fs::IStorage {
             private:
                 s64 m_file_size;
                 fs::FileHandle m_handles[64];
                 bool m_open[64];
+                int m_open_mode;
                 int m_file_path_ofs;
+                char m_file_path[sizeof(g_emummc_path)];
             private:
-                void EnsureFile(int id) {
+                void EnsureFile(size_t id) {
+                    if (id >= util::size(m_handles)) {
+                        ShowFatalError("Access outside of the files in %s!\n", m_file_path);
+                    }
+
                     if (!m_open[id]) {
                         /* Update path. */
-                        g_emummc_path[m_file_path_ofs + 1] = '0' + (id % 10);
-                        g_emummc_path[m_file_path_ofs + 0] = '0' + (id / 10);
+                        m_file_path[m_file_path_ofs + 1] = '0' + (id % 10);
+                        m_file_path[m_file_path_ofs + 0] = '0' + (id / 10);
 
                         /* Open new file. */
-                        const Result result = fs::OpenFile(m_handles + id, g_emummc_path, fs::OpenMode_Read);
+                        const Result result = fs::OpenFile(m_handles + id, m_file_path, m_open_mode);
                         if (R_FAILED(result)) {
-                            ShowFatalError("Failed to open emummc user %02d file: 0x%08" PRIx32 "!\n", id, result.GetValue());
+                            ShowFatalError("Failed to open %s: 0x%08" PRIx32 "!\n", m_file_path, result.GetValue());
                         }
 
                         m_open[id] = true;
                     }
                 }
             public:
-                EmummcFileStorage(fs::FileHandle user00, int ofs) : m_file_path_ofs(ofs) {
-                    const Result result = fs::GetFileSize(std::addressof(m_file_size), user00);
-                    if (R_FAILED(result)) {
-                        ShowFatalError("Failed to get emummc file size: 0x%08" PRIx32 "!\n", result.GetValue());
-                    }
+                /* NOTE: The path has to end with the number of the first file. */
+                EmummcFileStorage(const char *file_path, int open_mode) : m_open_mode(open_mode), m_file_path_ofs(std::strlen(file_path) - 2) {
+                    std::strncpy(m_file_path, file_path, sizeof(m_file_path) - 1);
+                    m_file_path[sizeof(m_file_path) - 1] = '\x00';
 
                     for (size_t i = 0; i < util::size(m_handles); ++i) {
                         m_open[i] = false;
                     }
 
-                    m_handles[0] = user00;
-                    m_open[0]    = true;
+                    this->EnsureFile(0);
+
+                    const Result result = fs::GetFileSize(std::addressof(m_file_size), m_handles[0]);
+                    if (R_FAILED(result) || m_file_size == 0) {
+                        ShowFatalError("Failed to get size of %s: 0x%08" PRIx32 "!\n", m_file_path, result.GetValue());
+                    }
                 }
 
                 virtual Result Read(s64 offset, void *buffer, size_t size) override {
-                    int file   = offset / m_file_size;
-                    s64 subofs = offset % m_file_size;
+                    size_t file = offset / m_file_size;
+                    s64 subofs  = offset % m_file_size;
 
                     u8 *cur_dst = static_cast<u8 *>(buffer);
 
@@ -165,7 +184,26 @@ namespace ams::nxboot {
                 }
 
                 virtual Result Write(s64 offset, const void *buffer, size_t size) override {
-                    R_THROW(fs::ResultUnsupportedOperation());
+                    size_t file = offset / m_file_size;
+                    s64 subofs  = offset % m_file_size;
+
+                    const u8 *cur_src = static_cast<const u8 *>(buffer);
+
+                    for (/* ... */; size > 0; ++file) {
+                        /* Ensure the current file is open. */
+                        EnsureFile(file);
+
+                        /* Perform the current write. */
+                        const size_t cur_size = std::min<size_t>(m_file_size - subofs, size);
+                        R_TRY(fs::WriteFile(m_handles[file], subofs, cur_src, cur_size, fs::WriteOption::Flush));
+
+                        /* Advance. */
+                        cur_src += cur_size;
+                        size -= cur_size;
+                        subofs = 0;
+                    }
+
+                    R_SUCCEED();
                 }
 
                 virtual Result SetSize(s64 size) override {
@@ -173,15 +211,40 @@ namespace ams::nxboot {
                 }
         };
 
+        constinit secmon::EmummcConfiguration g_emummc_cfg = {};
+
         constinit SdCardStorage g_sd_card_storage;
 
         constinit MmcBoot0Storage g_mmc_boot0_storage;
+        constinit MmcBoot1Storage g_mmc_boot1_storage;
         constinit MmcUserStorage g_mmc_user_storage;
+
+        constinit fs::IStorage *g_boot_storage  = nullptr;
+        constinit fs::IStorage *g_emusd_storage = nullptr;
 
         constinit fs::IStorage *g_boot0_storage = nullptr;
         constinit fs::IStorage *g_user_storage  = nullptr;
 
         constinit fs::SubStorage *g_package2_storage = nullptr;
+
+        struct MbrPartitionEntry {
+            u8 status;
+            u8 first_chs[3];
+            u8 type;
+            u8 last_chs[3];
+            u32 start_sector;
+            u32 num_sectors;
+        };
+        static_assert(sizeof(MbrPartitionEntry) == 0x10);
+
+        struct __attribute__((packed)) Mbr {
+            static constexpr u16 BootSignature = 0xAA55;
+
+            u8 boot_code[0x1BE];
+            MbrPartitionEntry entries[4];
+            u16 boot_signature;
+        };
+        static_assert(sizeof(Mbr) == sdmmc::SectorSize);
 
         struct Guid {
             u32 data1;
@@ -231,46 +294,233 @@ namespace ams::nxboot {
             'B', 'C', 'P', 'K', 'G', '2', '-', '1', '-', 'N', 'o', 'r', 'm', 'a', 'l', '-', 'M', 'a', 'i', 'n', 0
         };
 
+        bool MountBootStorage(fs::IStorage *storage) {
+            g_boot_storage = storage;
+
+            /* A storage with this file on it isn't meant to be used. */
+            fs::DirectoryEntryType entry_type;
+            bool is_archive;
+            if (fs::MountBootStorage() && R_FAILED(fs::GetEntryType(std::addressof(entry_type), std::addressof(is_archive), "boot:/.no_boot_storage"))) {
+                return true;
+            }
+
+            fs::UnmountBootStorage();
+            return false;
+        }
+
+        void FindBootStorage() {
+            /* Prefer BOOT1 (at an offset of 1MB, or its start), then a FAT partition on the eMMC. */
+            if (R_SUCCEEDED(InitializeMmc())) {
+                if (MountBootStorage(AllocateObject<fs::SubStorage>(g_mmc_boot1_storage, 1_MB, 3_MB)) || MountBootStorage(std::addressof(g_mmc_boot1_storage)) || MountBootStorage(std::addressof(g_mmc_user_storage))) {
+                    return;
+                }
+
+                FinalizeMmc();
+            }
+
+            /* Otherwise, it has to be the SD card. */
+            if (const Result result = InitializeSdCard(); R_FAILED(result)) {
+                ShowFatalError("Failed to initialize the SD card: 0x%08" PRIx32 "\n", result.GetValue());
+            }
+            if (!MountBootStorage(std::addressof(g_sd_card_storage))) {
+                ShowFatalError("Failed to find a boot storage.\n");
+            }
+        }
+
+        void SetStorageConfiguration(secmon::EmummcStorageConfiguration &cfg, const char *enabled, u32 sector, const char *path, const char *name) {
+            cfg.base_cfg.magic = secmon::EmummcBaseConfiguration::Magic;
+
+            if (enabled[0] == '0') {
+                cfg.base_cfg.type = secmon::EmummcType_None;
+                return;
+            }
+
+            /* NOTE: On the SD card, this is the number of the partition. Or 1, for files. */
+            const bool is_stored_on_emmc = std::strcmp(enabled, "4") == 0;
+
+            if (sector > 0) {
+                cfg.base_cfg.type = is_stored_on_emmc ? secmon::EmummcType_EmmcPartition : secmon::EmummcType_Partition;
+                cfg.partition_cfg.start_sector = sector;
+            } else if (path[0] != '\x00') {
+                cfg.base_cfg.type = is_stored_on_emmc ? secmon::EmummcType_EmmcFile : secmon::EmummcType_File;
+
+                std::strncpy(cfg.file_cfg.path.str, path, sizeof(cfg.file_cfg.path.str));
+                cfg.file_cfg.path.str[sizeof(cfg.file_cfg.path.str) - 1] = '\x00';
+            } else {
+                ShowFatalError("Invalid %s setting!\n", name);
+            }
+        }
+
+        fs::IStorage *InitializeStorageDevice(const secmon::EmummcStorageConfiguration &cfg) {
+            const bool is_stored_on_emmc = cfg.base_cfg.IsStoredOnEmmc();
+
+            /* Initialize access to the device. */
+            if (const Result result = is_stored_on_emmc ? InitializeMmc() : InitializeSdCard(); R_FAILED(result)) {
+                ShowFatalError("Failed to initialize %s: 0x%08" PRIx32 "\n", is_stored_on_emmc ? "mmc" : "the SD card", result.GetValue());
+            }
+
+            /* Mount it, if we need files from it. */
+            if (!cfg.base_cfg.IsPartition() && !(is_stored_on_emmc ? fs::MountSystem() : fs::MountPhysicalSdCard())) {
+                ShowFatalError("Failed to mount %s.\n", is_stored_on_emmc ? "mmc" : "the SD card");
+            }
+
+            return is_stored_on_emmc ? static_cast<fs::IStorage *>(std::addressof(g_mmc_user_storage)) : static_cast<fs::IStorage *>(std::addressof(g_sd_card_storage));
+        }
+
+        s64 GetStorageSize(fs::IStorage *storage) {
+            s64 size;
+            if (const Result result = storage->GetSize(std::addressof(size)); R_FAILED(result)) {
+                ShowFatalError("Failed to get storage size: 0x%08" PRIx32 "!\n", result.GetValue());
+            }
+            return size;
+        }
+
+        /* Sets the path of a file, and returns the length of the part before its name. */
+        size_t SetEmummcFilePath(const secmon::EmummcStorageConfiguration &cfg, const char *directory, const char *name) {
+            util::TSNPrintf(g_emummc_path, sizeof(g_emummc_path), "%s:/%s/%s/%s", cfg.base_cfg.IsStoredOnEmmc() ? "sys" : "sd", cfg.file_cfg.path.str, directory, name);
+            return std::strlen(g_emummc_path) - std::strlen(name);
+        }
+
+    }
+
+    void ReadEmummcConfiguration() {
+        /* Mount the boot storage. */
+        FindBootStorage();
+
+        /* Parse emummc ini. */
+        {
+            const char *enabled = "0";
+            u32 id = 0;
+            u32 sector = 0;
+            const char *path = "";
+            const char *n_path = "";
+
+            IniSectionList sections;
+            if (ParseIniSafe(sections, "boot:/emummc/emummc.ini")) {
+                for (const auto &section : sections) {
+                    /* We only care about the [emummc] section. */
+                    if (std::strcmp(section.name, "emummc")) {
+                        continue;
+                    }
+
+                    /* Handle individual fields. */
+                    for (const auto &entry : section.kv_list) {
+                        if (std::strcmp(entry.key, "enabled") == 0) {
+                            enabled = entry.value;
+                        } else if (std::strcmp(entry.key, "id") == 0) {
+                            id = ParseHexInteger(entry.value);
+                        } else if (std::strcmp(entry.key, "sector") == 0) {
+                            sector = ParseHexInteger(entry.value);
+                        } else if (std::strcmp(entry.key, "path") == 0) {
+                            path = entry.value;
+                        } else if (std::strcmp(entry.key, "nintendo_path") == 0) {
+                            n_path = entry.value;
+                        }
+                    }
+                }
+            }
+
+            /* Set values parsed from config. */
+            SetStorageConfiguration(g_emummc_cfg.emmc_cfg, enabled, sector, path, "emummc");
+            g_emummc_cfg.emmc_cfg.base_cfg.id = id;
+            std::strncpy(g_emummc_cfg.emu_dir_path.str, n_path, sizeof(g_emummc_cfg.emu_dir_path.str));
+            g_emummc_cfg.emu_dir_path.str[sizeof(g_emummc_cfg.emu_dir_path.str) - 1] = '\x00';
+        }
+
+        /* Parse emusd ini. */
+        {
+            const char *enabled = "0";
+            u32 sector = 0;
+            const char *path = "";
+
+            IniSectionList sections;
+            if (ParseIniSafe(sections, "boot:/emusd/emusd.ini")) {
+                for (const auto &section : sections) {
+                    /* We only care about the [emusd] section. */
+                    if (std::strcmp(section.name, "emusd")) {
+                        continue;
+                    }
+
+                    /* Handle individual fields. */
+                    for (const auto &entry : section.kv_list) {
+                        if (std::strcmp(entry.key, "enabled") == 0) {
+                            enabled = entry.value;
+                        } else if (std::strcmp(entry.key, "sector") == 0) {
+                            sector = ParseHexInteger(entry.value);
+                        } else if (std::strcmp(entry.key, "path") == 0) {
+                            path = entry.value;
+                        }
+                    }
+                }
+            }
+
+            /* Set values parsed from config. */
+            SetStorageConfiguration(g_emummc_cfg.sd_cfg, enabled, sector, path, "emusd");
+        }
+
+        /* Unmount the boot storage. */
+        fs::UnmountBootStorage();
+    }
+
+    const secmon::EmummcConfiguration &GetEmummcConfiguration() {
+        return g_emummc_cfg;
+    }
+
+    void InitializeEmusd(const secmon::EmummcConfiguration &emummc_cfg) {
+        const auto &cfg = emummc_cfg.sd_cfg;
+
+        if (!cfg.IsActive()) {
+            /* Use the SD card itself. */
+            if (const Result result = InitializeSdCard(); R_FAILED(result)) {
+                ShowFatalError("Failed to initialize the SD card: 0x%08" PRIx32 "\n", result.GetValue());
+            }
+
+            g_emusd_storage = std::addressof(g_sd_card_storage);
+        } else if (fs::IStorage *storage = InitializeStorageDevice(cfg); cfg.base_cfg.IsPartition()) {
+            /* Read the MBR the emusd starts with. */
+            const s64 partition_start = cfg.partition_cfg.start_sector * sdmmc::SectorSize;
+            Mbr *mbr = static_cast<Mbr *>(AllocateAligned(sizeof(*mbr), sdmmc::SectorSize));
+            if (const Result result = storage->Read(partition_start, mbr, sizeof(*mbr)); R_FAILED(result)) {
+                ShowFatalError("Failed to read emusd MBR: 0x%08" PRIx32 "!\n", result.GetValue());
+            }
+
+            /* It ends with its only partition. */
+            const s64 emusd_size = (static_cast<s64>(mbr->entries[0].start_sector) + mbr->entries[0].num_sectors) * sdmmc::SectorSize;
+            if (mbr->boot_signature != Mbr::BootSignature || emusd_size == 0 || partition_start + emusd_size > GetStorageSize(storage)) {
+                ShowFatalError("Invalid emusd MBR!\n");
+            }
+
+            g_emusd_storage = AllocateObject<fs::SubStorage>(*storage, partition_start, emusd_size);
+        } else {
+            SetEmummcFilePath(cfg, "SD", "00");
+            g_emusd_storage = AllocateObject<EmummcFileStorage>(g_emummc_path, fs::OpenMode_ReadWrite);
+        }
     }
 
     void InitializeEmummc(bool emummc_enabled, const secmon::EmummcConfiguration &emummc_cfg) {
         Result result;
         if (emummc_enabled) {
-            /* Get sd card size. */
-            s64 sd_card_size;
-            if (R_FAILED((result = g_sd_card_storage.GetSize(std::addressof(sd_card_size))))) {
-                ShowFatalError("Failed to get sd card size: 0x%08" PRIx32 "!\n", result.GetValue());
-            }
+            const auto &cfg = emummc_cfg.emmc_cfg;
 
-            if (emummc_cfg.base_cfg.type == secmon::EmummcType_Partition) {
-                const s64 partition_start = emummc_cfg.partition_cfg.start_sector * sdmmc::SectorSize;
-                g_boot0_storage = AllocateObject<fs::SubStorage>(g_sd_card_storage, partition_start, 4_MB);
-                g_user_storage  = AllocateObject<fs::SubStorage>(g_sd_card_storage, partition_start + 8_MB, sd_card_size - (partition_start + 8_MB));
-            } else if (emummc_cfg.base_cfg.type == secmon::EmummcType_File) {
-                /* Get the base emummc path. */
-                std::memcpy(g_emummc_path, emummc_cfg.file_cfg.path.str, sizeof(emummc_cfg.file_cfg.path.str));
-
-                /* Get path length. */
-                auto len = std::strlen(g_emummc_path);
-
-                /* Append emmc. */
-                std::memcpy(g_emummc_path + len, "/eMMC", 6);
-                len += 5;
-
+            if (fs::IStorage *storage = InitializeStorageDevice(cfg); cfg.base_cfg.IsPartition()) {
+                const s64 partition_start = cfg.partition_cfg.start_sector * sdmmc::SectorSize;
+                g_boot0_storage = AllocateObject<fs::SubStorage>(*storage, partition_start, 4_MB);
+                g_user_storage  = AllocateObject<fs::SubStorage>(*storage, partition_start + 8_MB, GetStorageSize(storage) - (partition_start + 8_MB));
+            } else {
                 /* Open boot0. */
+                const size_t len = SetEmummcFilePath(cfg, "eMMC", "boot0");
                 fs::FileHandle boot0_file;
-                std::memcpy(g_emummc_path + len, "/boot0", 7);
                 if (R_FAILED((result = fs::OpenFile(std::addressof(boot0_file), g_emummc_path, fs::OpenMode_Read)))) {
-                    ShowFatalError("Failed to open emummc boot0 file: 0x%08" PRIx32 "!\n", result.GetValue());
+                    ShowFatalError("Failed to open %s: 0x%08" PRIx32 "!\n", g_emummc_path, result.GetValue());
                 }
 
                 /* Open boot1. */
-                g_emummc_path[len + 5] = '1';
+                g_emummc_path[len + 4] = '1';
                 {
                     fs::DirectoryEntryType entry_type;
                     bool is_archive;
                     if (R_FAILED((result = fs::GetEntryType(std::addressof(entry_type), std::addressof(is_archive), g_emummc_path)))) {
-                        ShowFatalError("Failed to find emummc boot1 file: 0x%08" PRIx32 "!\n", result.GetValue());
+                        ShowFatalError("Failed to find %s: 0x%08" PRIx32 "!\n", g_emummc_path, result.GetValue());
                     }
 
                     if (entry_type != fs::DirectoryEntryType_File) {
@@ -278,18 +528,10 @@ namespace ams::nxboot {
                     }
                 }
 
-                /* Open userdata. */
-                std::memcpy(g_emummc_path + len, "/00", 4);
-                fs::FileHandle user00_file;
-                if (R_FAILED((result = fs::OpenFile(std::addressof(user00_file), g_emummc_path, fs::OpenMode_Read)))) {
-                    ShowFatalError("Failed to open emummc user %02d file: 0x%08" PRIx32 "!\n", 0, result.GetValue());
-                }
-
                 /* Create partitions. */
+                std::memcpy(g_emummc_path + len, "00", 3);
                 g_boot0_storage = AllocateObject<fs::FileHandleStorage>(boot0_file);
-                g_user_storage  = AllocateObject<EmummcFileStorage>(user00_file, len + 1);
-            } else {
-                ShowFatalError("Unknown emummc type %d\n", static_cast<int>(emummc_cfg.base_cfg.type));
+                g_user_storage  = AllocateObject<EmummcFileStorage>(g_emummc_path, fs::OpenMode_Read);
             }
         } else {
             /* Initialize access to mmc. */
@@ -346,6 +588,21 @@ namespace ams::nxboot {
         if (g_package2_storage == nullptr) {
             ShowFatalError("Failed to initialize Package2\n");
         }
+    }
+
+    Result ReadBootStorage(void *dst, size_t size, size_t sector_index, size_t sector_count) {
+        AMS_UNUSED(sector_count);
+        R_RETURN(g_boot_storage->Read(static_cast<s64>(sector_index) * sdmmc::SectorSize, dst, size));
+    }
+
+    Result ReadEmusd(void *dst, size_t size, size_t sector_index, size_t sector_count) {
+        AMS_UNUSED(sector_count);
+        R_RETURN(g_emusd_storage->Read(static_cast<s64>(sector_index) * sdmmc::SectorSize, dst, size));
+    }
+
+    Result WriteEmusd(size_t sector_index, size_t sector_count, const void *src, size_t size) {
+        AMS_UNUSED(sector_count);
+        R_RETURN(g_emusd_storage->Write(static_cast<s64>(sector_index) * sdmmc::SectorSize, src, size));
     }
 
     Result ReadBoot0(s64 offset, void *dst, size_t size) {

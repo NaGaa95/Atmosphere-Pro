@@ -95,8 +95,19 @@ namespace ams::fs {
         void *_handle;
     };
 
+    /* sdmc:/, this may be the emusd. */
     bool MountSdCard();
     void UnmountSdCard();
+
+    /* sd:/ */
+    bool MountPhysicalSdCard();
+
+    /* sys:/ */
+    bool MountSystem();
+
+    /* boot:/ */
+    bool MountBootStorage();
+    void UnmountBootStorage();
 
     Result GetEntryType(DirectoryEntryType *out_entry_type, bool *out_archive, const char *path);
 

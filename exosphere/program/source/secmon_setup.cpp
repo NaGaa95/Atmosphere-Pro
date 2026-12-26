@@ -92,6 +92,11 @@ namespace ams::secmon {
             if (const auto &storage_ctx = *MemoryRegionPhysicalDramMonitorConfiguration.GetPointer<const SecureMonitorStorageConfiguration>(); storage_ctx.IsValid()) {
                 ctx.secmon_cfg.CopyFrom(storage_ctx);
                 ctx.emummc_cfg = storage_ctx.emummc_cfg;
+
+                /* Bootloaders without emusd support don't write this one, what's there isn't usable then. */
+                if (!ctx.emummc_cfg.sd_cfg.IsValid()) {
+                    ctx.emummc_cfg.sd_cfg = {};
+                }
             } else {
                 /* If we don't have a valid storage context, we can just use the default one. */
                 ctx.secmon_cfg = DefaultSecureMonitorConfiguration;

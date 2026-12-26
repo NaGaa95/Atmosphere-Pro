@@ -41,5 +41,9 @@ namespace ams::nxboot {
     };
 
     ParseIniResult ParseIniFile(IniSectionList &out_sections, const char *ini_path);
+    bool ParseIniSafe(IniSectionList &out_sections, const char *ini_path);
+
+    u32 ParseHexInteger(const char *s);
+    u32 ParseDecimalInteger(const char *s);
 
 }

@@ -37,8 +37,6 @@ namespace ams::nxboot {
         constexpr inline const uintptr_t PMC     = secmon::MemoryRegionPhysicalDevicePmc.GetAddress();
         constexpr inline const uintptr_t MC      = secmon::MemoryRegionPhysicalDeviceMemoryController.GetAddress();
 
-        constinit secmon::EmummcConfiguration g_emummc_cfg = {};
-
         void DeriveAllKeys(const fuse::SocType soc_type) {
             /* If on erista, run the TSEC keygen firmware. */
             if (soc_type == fuse::SocType_Erista) {
@@ -59,128 +57,10 @@ namespace ams::nxboot {
             }
         }
 
-        bool ParseIniSafe(IniSectionList &out_sections, const char *ini_path) {
-            const auto result = ParseIniFile(out_sections, ini_path);
-            if (result == ParseIniResult_Success) {
-                return true;
-            } else if (result == ParseIniResult_NoFile) {
-                return false;
-            } else {
-                ShowFatalError("Failed to parse %s!\n", ini_path);
-            }
-        }
-
-        u32 ParseHexInteger(const char *s) {
-            u32 x = 0;
-            if (s[0] == '0' && s[1] == 'x') {
-                s += 2;
-            }
-
-            while (true) {
-                const char c = *(s++);
-
-                if (c == '\x00') {
-                    return x;
-                } else {
-                    x <<= 4;
-
-                    if ('0' <= c && c <= '9') {
-                        x |= (c - '0');
-                    } else if ('a' <= c && c <= 'f') {
-                        x |= (c - 'a') + 10;
-                    } else if ('A' <= c && c <= 'F') {
-                        x |= (c - 'A') + 10;
-                    }
-                }
-            }
-        }
-
-        u32 ParseDecimalInteger(const char *s) {
-            u32 x = 0;
-            while (true) {
-                const char c = *(s++);
-
-                if (c == '\x00') {
-                    return x;
-                } else {
-                    x *= 10;
-
-                    if ('0' <= c && c <= '9') {
-                        x += c - '0';
-                    }
-                }
-            }
-        }
-
-        bool IsDirectoryExist(const char *path) {
-            fs::DirectoryEntryType entry_type;
-            bool archive;
-            return R_SUCCEEDED(fs::GetEntryType(std::addressof(entry_type), std::addressof(archive), path)) && entry_type == fs::DirectoryEntryType_Directory;
-        }
-
         bool IsFileExist(const char *path) {
             fs::DirectoryEntryType entry_type;
             bool archive;
             return R_SUCCEEDED(fs::GetEntryType(std::addressof(entry_type), std::addressof(archive), path)) && entry_type == fs::DirectoryEntryType_File;
-        }
-
-        bool ConfigureEmummc() {
-            /* Set magic. */
-            g_emummc_cfg.base_cfg.magic = secmon::EmummcBaseConfiguration::Magic;
-
-            /* Parse ini. */
-            bool enabled = false;
-            u32 id = 0;
-            u32 sector = 0;
-            const char *path = "";
-            const char *n_path = "";
-            {
-                IniSectionList sections;
-                if (ParseIniSafe(sections, "sdmc:/emummc/emummc.ini")) {
-                    for (const auto &section : sections) {
-                        /* We only care about the [emummc] section. */
-                        if (std::strcmp(section.name, "emummc")) {
-                            continue;
-                        }
-
-                        /* Handle individual fields. */
-                        for (const auto &entry : section.kv_list) {
-                            if (std::strcmp(entry.key, "enabled") == 0) {
-                                enabled = entry.value[0] != '0';
-                            } else if (std::strcmp(entry.key, "id") == 0) {
-                                id = ParseHexInteger(entry.value);
-                            } else if (std::strcmp(entry.key, "sector") == 0) {
-                                sector = ParseHexInteger(entry.value);
-                            } else if (std::strcmp(entry.key, "path") == 0) {
-                                path = entry.value;
-                            } else if (std::strcmp(entry.key, "nintendo_path") == 0) {
-                                n_path = entry.value;
-                            }
-                        }
-                    }
-                }
-            }
-
-            /* Set values parsed from config. */
-            g_emummc_cfg.base_cfg.id = id;
-            std::strncpy(g_emummc_cfg.emu_dir_path.str, n_path, sizeof(g_emummc_cfg.emu_dir_path.str));
-            g_emummc_cfg.emu_dir_path.str[sizeof(g_emummc_cfg.emu_dir_path.str) - 1] = '\x00';
-
-            if (enabled) {
-                if (sector > 0) {
-                    g_emummc_cfg.base_cfg.type = secmon::EmummcType_Partition;
-                    g_emummc_cfg.partition_cfg.start_sector = sector;
-                } else if (path[0] != '\x00' && IsDirectoryExist(path)) {
-                    g_emummc_cfg.base_cfg.type = secmon::EmummcType_File;
-
-                    std::strncpy(g_emummc_cfg.file_cfg.path.str, path, sizeof(g_emummc_cfg.file_cfg.path.str));
-                    g_emummc_cfg.file_cfg.path.str[sizeof(g_emummc_cfg.file_cfg.path.str) - 1] = '\x00';
-                } else {
-                    ShowFatalError("Invalid emummc setting!\n");
-                }
-            }
-
-            return enabled;
         }
 
         u8 *LoadPackage1(fuse::SocType soc_type) {
@@ -504,14 +384,15 @@ namespace ams::nxboot {
             /* Set some defaults. */
             storage_ctx.target_firmware = target_firmware;
             storage_ctx.lcd_vendor      = GetDisplayLcdVendor();
-            storage_ctx.emummc_cfg      = g_emummc_cfg;
+            storage_ctx.emummc_cfg      = GetEmummcConfiguration();
             storage_ctx.flags[0]        = secmon::SecureMonitorConfigurationFlag_Default;
             storage_ctx.flags[1]        = secmon::SecureMonitorConfigurationFlag_None;
             storage_ctx.log_port        = uart::Port_ReservedDebug;
             storage_ctx.log_baud_rate   = 115200;
 
             /* Set the fs version. */
-            storage_ctx.emummc_cfg.base_cfg.fs_version = fs_version;
+            storage_ctx.emummc_cfg.emmc_cfg.base_cfg.fs_version = fs_version;
+            storage_ctx.emummc_cfg.sd_cfg.base_cfg.fs_version   = fs_version;
 
             /* Parse fields from exosphere.ini */
             {
@@ -745,11 +626,15 @@ namespace ams::nxboot {
         DeriveAllKeys(soc_type);
 
         /* Determine whether we're using emummc. */
-        const bool emummc_enabled = ConfigureEmummc();
+        const auto &emummc_cfg    = GetEmummcConfiguration();
+        const bool emummc_enabled = emummc_cfg.IsEmummcActive();
+
+        /* The emummc kip takes care of the emusd, too. */
+        const bool use_emummc_kip = emummc_enabled || emummc_cfg.IsEmusdActive();
 
         /* Initialize emummc. */
         /* NOTE: SYSTEM:/ accessible past this point. */
-        InitializeEmummc(emummc_enabled, g_emummc_cfg);
+        InitializeEmummc(emummc_enabled, emummc_cfg);
 
         /* Read bootloader. */
         const u8 * const package1 = LoadPackage1(soc_type);
@@ -767,7 +652,7 @@ namespace ams::nxboot {
         const bool nogc_enabled = IsNogcEnabled(target_firmware);
 
         /* Decide what KIPs/patches we're loading. */
-        const auto fs_version = ConfigureStratosphere(package2, target_firmware, emummc_enabled, nogc_enabled);
+        const auto fs_version = ConfigureStratosphere(package2, target_firmware, use_emummc_kip, nogc_enabled);
 
         /* Setup exosphere. */
         ConfigureExosphere(soc_type, target_firmware, emummc_enabled, fs_version);
@@ -776,7 +661,7 @@ namespace ams::nxboot {
         StartCpu();
 
         /* Build modified package2. */
-        RebuildPackage2(target_firmware, emummc_enabled);
+        RebuildPackage2(target_firmware, use_emummc_kip);
 
         /* Wait for confirmation that exosphere is ready. */
         WaitSecureMonitorState(pkg1::SecureMonitorState_Initialized);

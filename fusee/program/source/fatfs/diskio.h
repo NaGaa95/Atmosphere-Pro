@@ -23,8 +23,10 @@ typedef enum {
 
 /* Disk drives. */
 typedef enum {
-    DRIVE_SD,
-    DRIVE_SYS,
+    DRIVE_SD,           /* The SD card as seen by Horizon, this may be the emusd. */
+    DRIVE_SYS,          /* User partition of the eMMC. */
+    DRIVE_SD_PHYSICAL,
+    DRIVE_BOOT,         /* The storage with the emummc/emusd configuration. */
 } DDRIVE;
 
 
