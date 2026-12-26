@@ -155,6 +155,20 @@ namespace ams::kern::svc {
                         map_start = KAddressSpaceInfo::GetAddressSpaceStart(static_cast<ams::svc::CreateProcessParameterFlag>(params.flags), KAddressSpaceInfo::Type_MapSmall, code_size);
                         map_size  = KAddressSpaceInfo::GetAddressSpaceSize(static_cast<ams::svc::CreateProcessParameterFlag>(params.flags), KAddressSpaceInfo::Type_MapSmall);
                         map_end   = map_start + map_size;
+
+                        /* 3DS layout (see CreateProcessFlagInternal_CtrLayout): a 32-bit process with an alias
+                         * region, named "ctr32...", has its code in CtrLayoutCodeRegionStart-End instead. */
+                        constexpr char CtrLayoutPrefix[] = "ctr32";
+                        bool is_ctr = (params.flags & ams::svc::CreateProcessParameterFlag_AddressSpaceMask) == ams::svc::CreateProcessParameterFlag_AddressSpace32Bit &&
+                                      params.code_address >= CtrLayoutCodeRegionStart;
+                        for (size_t i = 0; is_ctr && i < sizeof(CtrLayoutPrefix) - 1; ++i) {
+                            is_ctr = params.name[i] == CtrLayoutPrefix[i];
+                        }
+                        if (is_ctr) {
+                            map_start = CtrLayoutCodeRegionStart;
+                            map_end   = CtrLayoutCodeRegionEnd;
+                            map_size  = map_end - map_start;
+                        }
                     }
                     break;
                 case ams::svc::CreateProcessParameterFlag_AddressSpace64Bit36:

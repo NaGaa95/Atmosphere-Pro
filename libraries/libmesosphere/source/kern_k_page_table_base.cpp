@@ -96,6 +96,9 @@ namespace ams::kern {
         m_enable_aslr                       = true;
         m_enable_device_address_space_merge = false;
         m_allowed_exec_device_mapping       = false;
+        m_vita_layout                       = false;
+        m_physical_memory_without_resource  = false;
+        m_ctr_layout                        = false;
 
         for (auto i = 0; i < RegionType_Count; ++i) {
             m_region_starts[i] = 0;
@@ -133,7 +136,7 @@ namespace ams::kern {
         MESOSPHERE_R_ABORT_UNLESS(m_memory_block_manager.Initialize(m_address_space_start, m_address_space_end, m_memory_block_slab_manager));
     }
 
-    Result KPageTableBase::InitializeForProcess(ams::svc::CreateProcessParameterFlag flags, bool from_back, void *table, KProcessAddress start, KProcessAddress end, KMemoryManager::Pool pool, KProcessAddress code_address, size_t code_size, KSystemResource *system_resource, KResourceLimit *resource_limit) {
+    Result KPageTableBase::InitializeForProcess(ams::svc::CreateProcessParameterFlag flags, bool from_back, void *table, KProcessAddress start, KProcessAddress end, KMemoryManager::Pool pool, KProcessAddress code_address, size_t code_size, KSystemResource *system_resource, KResourceLimit *resource_limit, bool low_window) {
         /* Validate the region. */
         MESOSPHERE_ABORT_UNLESS(start <= code_address);
         MESOSPHERE_ABORT_UNLESS(code_address < code_address + code_size);
@@ -162,6 +165,7 @@ namespace ams::kern {
         size_t kernel_map_region_size;
         KProcessAddress before_process_code_start, after_process_code_start;
         size_t before_process_code_size, after_process_code_size;
+        bool is_ctr_layout = false;
         if (address_space_width == 39 || address_space_width == 42) {
             stack_region_size                     = GetSpaceSize(KAddressSpaceInfo::Type_Stack);
             kernel_map_region_size                = GetSpaceSize(KAddressSpaceInfo::Type_MapSmall);
@@ -170,6 +174,12 @@ namespace ams::kern {
             m_code_region_end                     = m_code_region_start + GetSpaceSize(KAddressSpaceInfo::Type_MapHuge);
             m_alias_code_region_start             = m_code_region_start;
             m_alias_code_region_end               = m_code_region_end;
+
+            if (low_window && address_space_width == 39) {
+                R_UNLESS(code_address >= ams::svc::AutorunNativeAddressStart, svc::ResultInvalidAddress());
+                m_code_region_start       = ams::svc::AutorunNativeAddressStart;
+                m_alias_code_region_start = ams::svc::AddressSmallMap32Start;
+            }
 
             process_code_start                    = util::AlignDown(GetInteger(code_address), RegionAlignment);
             process_code_end                      = util::AlignUp(GetInteger(code_address) + code_size, RegionAlignment);
@@ -192,8 +202,36 @@ namespace ams::kern {
 
             m_code_region_start                   = GetSpaceStart(KAddressSpaceInfo::Type_MapSmall);
             m_code_region_end                     = m_code_region_start + GetSpaceSize(KAddressSpaceInfo::Type_MapSmall);
+
+            /* Vita layout: the loader does not slide such a process's code, so it sits at the bottom
+             * of the 32-bit code region, which also serves as its stack and kernel map regions. That
+             * region ends at VitaLayoutCodeRegionEnd instead, and the heap region below the guest
+             * window grows down to meet it (see the heap placement below). */
+            if ((flags & CreateProcessFlagInternal_VitaLayout) != 0 &&
+                GetInteger(code_address) >= GetInteger(m_code_region_start) &&
+                GetInteger(code_address) + code_size <= VitaLayoutCodeRegionEnd)
+            {
+                m_code_region_end = VitaLayoutCodeRegionEnd;
+            }
+
             m_alias_code_region_start             = m_code_region_start;
             m_alias_code_region_end               = GetSpaceStart(KAddressSpaceInfo::Type_MapLarge) + GetSpaceSize(KAddressSpaceInfo::Type_MapLarge);
+
+            /* 3DS layout: only when the loader placed the code in CtrLayoutCodeRegionStart-End
+             * (otherwise the process is laid out as any other). The code region (also the stack
+             * and kernel map regions) moves there; the heap and alias regions are laid out above
+             * it (below), and the alias-code region reaches down to 0x00100000. */
+            const bool ctr_layout = (flags & CreateProcessFlagInternal_CtrLayout) != 0 &&
+                                    GetInteger(code_address) >= CtrLayoutCodeRegionStart &&
+                                    GetInteger(code_address) + code_size <= CtrLayoutCodeRegionEnd &&
+                                    GetInteger(code_address) + code_size > GetInteger(code_address);
+            is_ctr_layout = ctr_layout;
+            if (ctr_layout) {
+                m_code_region_start       = CtrLayoutCodeRegionStart;
+                m_code_region_end         = CtrLayoutCodeRegionEnd;
+                m_alias_code_region_start = CtrLayoutAliasCodeRegionStart;
+            }
+
             m_region_starts[RegionType_Stack]     = m_code_region_start;
             m_region_ends[RegionType_Stack]       = m_code_region_end;
             m_region_starts[RegionType_KernelMap] = m_code_region_start;
@@ -204,8 +242,8 @@ namespace ams::kern {
 
             before_process_code_start             = m_code_region_start;
             before_process_code_size              = 0;
-            after_process_code_start              = GetSpaceStart(KAddressSpaceInfo::Type_MapLarge);
-            after_process_code_size               = GetSpaceSize(KAddressSpaceInfo::Type_MapLarge);
+            after_process_code_start              = ctr_layout ? KProcessAddress(CtrLayoutCodeRegionEnd) : GetSpaceStart(KAddressSpaceInfo::Type_MapLarge);
+            after_process_code_size               = ctr_layout ? (GetInteger(m_alias_code_region_end) - CtrLayoutCodeRegionEnd) : GetSpaceSize(KAddressSpaceInfo::Type_MapLarge);
         }
 
         m_region_starts[RegionType_ShadowStack] = Null<KProcessAddress>;
@@ -215,6 +253,9 @@ namespace ams::kern {
         m_enable_aslr                       = (flags & ams::svc::CreateProcessParameterFlag_EnableAslr) != 0;
         m_enable_device_address_space_merge = (flags & ams::svc::CreateProcessParameterFlag_DisableDeviceAddressSpaceMerge) == 0;
         m_allowed_exec_device_mapping       = false;
+        m_vita_layout                       = false;
+        m_physical_memory_without_resource  = is_ctr_layout;
+        m_ctr_layout                        = is_ctr_layout;
         m_address_space_start               = start;
         m_address_space_end                 = end;
         m_is_kernel                         = false;
@@ -346,6 +387,30 @@ namespace ams::kern {
                     /* Update tracking variables. */
                     prev_region_end  = m_region_ends[cur_region.type];
                     prev_aslr_offset = aslr_offsets[i];
+                }
+            }
+
+            /* Vita layout (KProcess::Initialize sets the flag): in a 32-bit address space, the heap
+             * goes at the start of the large map region and the alias region at its end, leaving the
+             * middle free: 0x80000000-0xBFFFFFFF, where a PS Vita executable is linked to run
+             * (0x81000000), so code and data can be mapped at the addresses it expects. Randomized
+             * placement can produce this same layout; here it is chosen. The checks below apply. */
+            if ((flags & CreateProcessFlagInternal_VitaLayout) != 0 && address_space_width == 32 && num_regions == 2 && alias_region_size > 0 && heap_region_size > 0) {
+                const KProcessAddress large_start = GetSpaceStart(KAddressSpaceInfo::Type_MapLarge);
+                const size_t large_size           = GetSpaceSize(KAddressSpaceInfo::Type_MapLarge);
+                if (heap_region_size + alias_region_size < large_size) {
+                    /* With the code region shortened above, the heap also takes the code region's
+                     * freed top: VitaLayoutCodeRegionEnd up to the guest window. */
+                    m_region_starts[RegionType_Heap]  = GetInteger(m_code_region_end) == VitaLayoutCodeRegionEnd ? KProcessAddress(VitaLayoutCodeRegionEnd) : large_start;
+                    m_region_ends[RegionType_Heap]    = large_start + heap_region_size;
+                    m_region_starts[RegionType_Alias] = large_start + large_size - alias_region_size;
+                    m_region_ends[RegionType_Alias]   = large_start + large_size;
+                    /* Big 32-bit heap: no guest window, so the heap runs on to the alias region. */
+                    if ((flags & CreateProcessFlagInternal_Big32Layout) != 0) {
+                        m_region_ends[RegionType_Heap] = m_region_starts[RegionType_Alias];
+                    }
+                    m_vita_layout                     = true;
+                    m_physical_memory_without_resource = true;
                 }
             }
 
@@ -1632,7 +1697,16 @@ namespace ams::kern {
         KMemoryState old_state;
         KMemoryPermission old_perm;
         size_t num_allocator_blocks;
-        R_TRY(this->CheckMemoryState(std::addressof(old_state), std::addressof(old_perm), nullptr, std::addressof(num_allocator_blocks), addr, size, KMemoryState_FlagCanReprotect, KMemoryState_FlagCanReprotect, KMemoryPermission_None, KMemoryPermission_None, KMemoryAttribute_All, KMemoryAttribute_None));
+        const Result reprotectable = this->CheckMemoryState(std::addressof(old_state), std::addressof(old_perm), nullptr, std::addressof(num_allocator_blocks), addr, size, KMemoryState_FlagCanReprotect, KMemoryState_FlagCanReprotect, KMemoryPermission_None, KMemoryPermission_None, KMemoryAttribute_All, KMemoryAttribute_None);
+        if (R_FAILED(reprotectable)) {
+            /* 3DS layout: the process's own aliases (svcMapProcessMemory, SharedCode) may be made
+             * read-only or inaccessible and back. Dekopon-32 maps 3DS RAM at the 3DS's addresses
+             * that way and tracks the GPU's copies of it with page protection, as Vita3K-32 does
+             * with its reprotectable guest pages. SharedCode is unmapped only when read/write
+             * (UnmapProcessMemory), which the process restores first. */
+            R_UNLESS(m_ctr_layout, reprotectable);
+            R_TRY(this->CheckMemoryState(std::addressof(old_state), std::addressof(old_perm), nullptr, std::addressof(num_allocator_blocks), addr, size, KMemoryState_All, KMemoryState_SharedCode, KMemoryPermission_None, KMemoryPermission_None, KMemoryAttribute_All, KMemoryAttribute_None));
+        }
 
         /* Determine new perm. */
         const KMemoryPermission new_perm = ConvertToKMemoryPermission(svc_perm);

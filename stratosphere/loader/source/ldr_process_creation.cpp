@@ -605,6 +605,10 @@ namespace ams::ldr {
                     case svc::CreateProcessParameterFlag_AddressSpace64Bit39:
                         aslr_start = svc::AddressMap39Start;
                         aslr_size  = svc::AddressMap39Size;
+                        if (svc::HasAutorunLowWindow(out_param->program_id)) {
+                            aslr_start = svc::AutorunNativeAddressStart;
+                            aslr_size  = svc::AddressMap39End - aslr_start;
+                        }
                         break;
                     case svc::CreateProcessParameterFlag_AddressSpace64Bit42:
                         aslr_start = svc::AddressMap42Start;
@@ -622,12 +626,28 @@ namespace ams::ldr {
                     aslr_size  = svc::AddressSmallMap32Size;
                 }
             }
+            /* 3DS layout (the kernel's KProcess and svcCreateProcess): a 32-bit program whose name starts
+             * with "ctr32" goes at 0x40000000, unslid, so 0x00100000-0x3FFFFFFF stays free for the 3DS
+             * memory it maps at the 3DS's own addresses. */
+            const bool ctr_layout = (out_param->flags & svc::CreateProcessParameterFlag_AddressSpaceMask) == svc::CreateProcessParameterFlag_AddressSpace32Bit &&
+                                    std::memcmp(out_param->name, "ctr32", 5) == 0;
+            if (ctr_layout) {
+                aslr_start = 0x40000000;
+                aslr_size  = 0x40000000;
+            }
             R_UNLESS(total_size <= aslr_size, svc::ResultOutOfMemory());
+
+            /* Vita layout (the kernel's KProcess): a 32-bit program whose name starts with "vita32"
+             * is not slid, so its code stays at the bottom of the code region and the kernel can give
+             * the rest of that region to the heap. */
+            /* The big 32-bit heap ("big32", android32's ports) is laid out the same way. */
+            const bool vita_layout = (out_param->flags & svc::CreateProcessParameterFlag_AddressSpaceMask) == svc::CreateProcessParameterFlag_AddressSpace32Bit &&
+                                     (std::memcmp(out_param->name, "vita32", 6) == 0 || std::memcmp(out_param->name, "big32", 5) == 0);
 
             /* Set Create Process output. */
             uintptr_t aslr_slide = 0;
             size_t free_size     = (aslr_size - total_size);
-            if (out_param->flags & svc::CreateProcessParameterFlag_EnableAslr) {
+            if ((out_param->flags & svc::CreateProcessParameterFlag_EnableAslr) && !vita_layout && !ctr_layout) {
                 aslr_slide = GenerateSecureRandom(free_size / os::MemoryBlockUnitSize) * os::MemoryBlockUnitSize;
             }
 

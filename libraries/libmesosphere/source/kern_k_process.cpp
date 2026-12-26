@@ -28,6 +28,40 @@ namespace ams::kern {
         constinit util::Atomic<u64> g_initial_process_id = InitialProcessIdMin;
         constinit util::Atomic<u64> g_process_id         = ProcessIdMin;
 
+        /* Vita layout: a 32-bit process (with an alias region) whose name, from its NPDM, starts
+         * with "vita32" gets its heap and alias regions placed so that 0x80000000-0xBFFFFFFF stays
+         * free (KPageTableBase::InitializeForProcess). Any other process is laid out as before. */
+        /* 3DS layout: likewise for a name starting with "ctr32" (KPageTableBase::InitializeForProcess). */
+        constexpr bool NameStartsWith(const ams::svc::CreateProcessParameter &params, const char *prefix, size_t length) {
+            for (size_t i = 0; i < length; ++i) {
+                if (params.name[i] != prefix[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        constexpr u32 GetPageTableFlags(const ams::svc::CreateProcessParameter &params) {
+            constexpr char VitaLayoutPrefix[] = "vita32";
+            constexpr char CtrLayoutPrefix[]  = "ctr32";
+            constexpr char Big32LayoutPrefix[] = "big32";
+            if ((params.flags & ams::svc::CreateProcessParameterFlag_64Bit) != 0 ||
+                (params.flags & ams::svc::CreateProcessParameterFlag_AddressSpaceMask) != ams::svc::CreateProcessParameterFlag_AddressSpace32Bit)
+            {
+                return params.flags;
+            }
+            if (NameStartsWith(params, VitaLayoutPrefix, sizeof(VitaLayoutPrefix) - 1)) {
+                return params.flags | CreateProcessFlagInternal_VitaLayout;
+            }
+            if (NameStartsWith(params, Big32LayoutPrefix, sizeof(Big32LayoutPrefix) - 1)) {
+                return params.flags | CreateProcessFlagInternal_VitaLayout | CreateProcessFlagInternal_Big32Layout;
+            }
+            if (NameStartsWith(params, CtrLayoutPrefix, sizeof(CtrLayoutPrefix) - 1)) {
+                return params.flags | CreateProcessFlagInternal_CtrLayout;
+            }
+            return params.flags;
+        }
+
         Result TerminateChildren(KProcess *process, const KThread *thread_to_not_terminate) {
             /* Request that all children threads terminate. */
             {
@@ -228,6 +262,12 @@ namespace ams::kern {
         /* Set max memory. */
         m_max_process_memory = KAddressSpaceInfo::GetAddressSpaceSize(static_cast<ams::svc::CreateProcessParameterFlag>(m_flags), KAddressSpaceInfo::Type_Heap);
 
+        /* Vita layout: the heap region can be larger than the 32-bit table size (KPageTableBase grows
+         * it into the code region), and the process may use all of it. */
+        if (m_page_table.IsVitaLayout()) {
+            m_max_process_memory = m_page_table.GetHeapRegionSize();
+        }
+
         /* Generate random entropy. */
         KSystemControl::GenerateRandom(m_entropy, util::size(m_entropy));
 
@@ -299,7 +339,7 @@ namespace ams::kern {
         /* Setup page table. */
         {
             const bool from_back = (params.flags & ams::svc::CreateProcessParameterFlag_EnableAslr) == 0;
-            R_TRY(m_page_table.Initialize(static_cast<ams::svc::CreateProcessParameterFlag>(params.flags), from_back, pool, params.code_address, params.code_num_pages * PageSize, m_system_resource, res_limit, this->GetSlabIndex()));
+            R_TRY(m_page_table.Initialize(static_cast<ams::svc::CreateProcessParameterFlag>(GetPageTableFlags(params)), from_back, pool, params.code_address, params.code_num_pages * PageSize, m_system_resource, res_limit, this->GetSlabIndex()));
         }
         ON_RESULT_FAILURE_2 { m_page_table.Finalize(); };
 
@@ -383,7 +423,7 @@ namespace ams::kern {
         /* Setup page table. */
         {
             const bool from_back = (params.flags & ams::svc::CreateProcessParameterFlag_EnableAslr) == 0;
-            R_TRY(m_page_table.Initialize(static_cast<ams::svc::CreateProcessParameterFlag>(params.flags), from_back, pool, params.code_address, code_size, m_system_resource, res_limit, this->GetSlabIndex()));
+            R_TRY(m_page_table.Initialize(static_cast<ams::svc::CreateProcessParameterFlag>(GetPageTableFlags(params)), from_back, pool, params.code_address, code_size, m_system_resource, res_limit, this->GetSlabIndex(), ams::svc::HasAutorunLowWindow(params.program_id)));
         }
         ON_RESULT_FAILURE_2 { m_page_table.Finalize(); };
 

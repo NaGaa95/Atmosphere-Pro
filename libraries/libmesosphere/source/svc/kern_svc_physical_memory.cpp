@@ -54,12 +54,12 @@ namespace ams::kern::svc {
             R_UNLESS(size > 0,                                svc::ResultInvalidSize());
             R_UNLESS((address < address + size),              svc::ResultInvalidMemoryRegion());
 
-            /* Verify that the process has system resource. */
+            /* Verify that the process has system resource (or the Vita or 3DS layout). */
             auto &process = GetCurrentProcess();
-            R_UNLESS(process.GetTotalSystemResourceSize() > 0, svc::ResultInvalidState());
+            auto &page_table = process.GetPageTable();
+            R_UNLESS(process.GetTotalSystemResourceSize() > 0 || page_table.CanMapPhysicalMemoryWithoutResource(), svc::ResultInvalidState());
 
             /* Verify that the region is in range. */
-            auto &page_table = process.GetPageTable();
             R_UNLESS(page_table.IsInAliasRegion(address, size), svc::ResultInvalidMemoryRegion());
 
             /* Map the memory. */
@@ -76,12 +76,12 @@ namespace ams::kern::svc {
             R_UNLESS(size > 0,                                svc::ResultInvalidSize());
             R_UNLESS((address < address + size),              svc::ResultInvalidMemoryRegion());
 
-            /* Verify that the process has system resource. */
+            /* Verify that the process has system resource (or the Vita or 3DS layout). */
             auto &process = GetCurrentProcess();
-            R_UNLESS(process.GetTotalSystemResourceSize() > 0, svc::ResultInvalidState());
+            auto &page_table = process.GetPageTable();
+            R_UNLESS(process.GetTotalSystemResourceSize() > 0 || page_table.CanMapPhysicalMemoryWithoutResource(), svc::ResultInvalidState());
 
             /* Verify that the region is in range. */
-            auto &page_table = process.GetPageTable();
             R_UNLESS(page_table.IsInAliasRegion(address, size), svc::ResultInvalidMemoryRegion());
 
             /* Unmap the memory. */

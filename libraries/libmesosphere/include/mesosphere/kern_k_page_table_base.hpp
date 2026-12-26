@@ -50,6 +50,40 @@ namespace ams::kern {
     class KResourceLimit;
     class KSystemResource;
 
+    /* Vita layout: set by KProcess::Initialize, for KPageTableBase::InitializeForProcess, on a
+     * 32-bit process whose name starts with "vita32". Kernel-internal: svcCreateProcess rejects
+     * any flag outside CreateProcessParameterFlag_All, so a program cannot pass it itself. */
+    constexpr inline u32 CreateProcessFlagInternal_VitaLayout = (1u << 31);
+    static_assert((ams::svc::CreateProcessParameterFlag_All & CreateProcessFlagInternal_VitaLayout) == 0);
+
+    /* Vita layout: end of the shortened 32-bit code region (code, stacks and kernel mappings,
+     * 382 MiB) and start of the heap region, which then reaches 0x80000000 (1664 MiB). */
+    constexpr inline uintptr_t VitaLayoutCodeRegionEnd = 0x18000000;
+
+    /* Big 32-bit heap ("big32"): set, with the Vita flag, on a 32-bit process whose name starts
+     * with "big32" (android32's ARMv7 ports, which draw their GPU memory from their heap too).
+     * It is laid out as a Vita-layout process, except that the heap region runs on from
+     * VitaLayoutCodeRegionEnd to the start of the alias region, 0xC0000000 (2688 MiB), as no
+     * guest window is kept free. Kernel-internal, like the Vita flag. */
+    constexpr inline u32 CreateProcessFlagInternal_Big32Layout = (1u << 29);
+    static_assert((ams::svc::CreateProcessParameterFlag_All & CreateProcessFlagInternal_Big32Layout) == 0);
+    static_assert(CreateProcessFlagInternal_Big32Layout != CreateProcessFlagInternal_VitaLayout);
+
+    /* 3DS ("ctr") layout: set by KProcess::Initialize on a 32-bit process whose name starts with
+     * "ctr32" (Dekopon-32, which runs Nintendo 3DS code natively at the 3DS's own addresses,
+     * 0x00100000-0x3FFFFFFF). Its own code, stacks and kernel mappings go to
+     * 0x40000000-0x7FFFFFFF (the loader places such a program at 0x40000000), the heap and alias
+     * regions fill 0x80000000-0xFFFFFFFF, and the alias-code region starts at 0x00100000, so the
+     * process can map the 3DS's memory, from its code at 0x00100000 up, where the 3DS has it.
+     * Kernel-internal, like the Vita flag. */
+    constexpr inline u32 CreateProcessFlagInternal_CtrLayout = (1u << 30);
+    static_assert((ams::svc::CreateProcessParameterFlag_All & CreateProcessFlagInternal_CtrLayout) == 0);
+    static_assert(CreateProcessFlagInternal_CtrLayout != CreateProcessFlagInternal_VitaLayout);
+
+    constexpr inline uintptr_t CtrLayoutAliasCodeRegionStart = 0x00100000;
+    constexpr inline uintptr_t CtrLayoutCodeRegionStart      = 0x40000000;
+    constexpr inline uintptr_t CtrLayoutCodeRegionEnd        = 0x80000000;
+
     class KPageTableBase {
         NON_COPYABLE(KPageTableBase);
         NON_MOVEABLE(KPageTableBase);
@@ -201,6 +235,9 @@ namespace ams::kern {
             bool m_enable_aslr;
             bool m_enable_device_address_space_merge;
             bool m_allowed_exec_device_mapping;
+            bool m_vita_layout;
+            bool m_physical_memory_without_resource;
+            bool m_ctr_layout;
             KMemoryBlockSlabManager *m_memory_block_slab_manager;
             KBlockInfoManager *m_block_info_manager;
             KResourceLimit *m_resource_limit;
@@ -219,7 +256,7 @@ namespace ams::kern {
                   m_max_heap_size(), m_mapped_physical_memory_size(), m_mapped_unsafe_physical_memory(), m_mapped_insecure_memory(), 
                   m_mapped_ipc_server_memory(), m_alias_region_extra_size(), m_general_lock(), m_map_physical_memory_lock(), 
                   m_device_map_lock(), m_impl(util::ConstantInitialize), m_memory_block_manager(util::ConstantInitialize),
-                  m_allocate_option(), m_is_kernel(), m_enable_aslr(), m_enable_device_address_space_merge(), m_allowed_exec_device_mapping(),
+                  m_allocate_option(), m_is_kernel(), m_enable_aslr(), m_enable_device_address_space_merge(), m_allowed_exec_device_mapping(), m_vita_layout(), m_physical_memory_without_resource(), m_ctr_layout(),
                   m_memory_block_slab_manager(), m_block_info_manager(), m_resource_limit(), m_cached_physical_linear_region(), 
                   m_cached_physical_heap_region(), m_heap_fill_value(), m_ipc_fill_value(), m_stack_fill_value()
             {
@@ -229,7 +266,7 @@ namespace ams::kern {
             explicit KPageTableBase() { /* ... */ }
 
             NOINLINE void InitializeForKernel(void *table, KVirtualAddress start, KVirtualAddress end);
-            NOINLINE Result InitializeForProcess(ams::svc::CreateProcessParameterFlag flags, bool from_back, void *table, KProcessAddress start, KProcessAddress end, KMemoryManager::Pool pool, KProcessAddress code_address, size_t code_size, KSystemResource *system_resource, KResourceLimit *resource_limit);
+            NOINLINE Result InitializeForProcess(ams::svc::CreateProcessParameterFlag flags, bool from_back, void *table, KProcessAddress start, KProcessAddress end, KMemoryManager::Pool pool, KProcessAddress code_address, size_t code_size, KSystemResource *system_resource, KResourceLimit *resource_limit, bool low_window);
 
             void Finalize();
 
@@ -243,6 +280,15 @@ namespace ams::kern {
             constexpr bool Contains(KProcessAddress addr, size_t size) const {
                 return m_address_space_start <= addr && addr < addr + size && addr + size - 1 <= m_address_space_end - 1;
             }
+
+            /* Vita layout: also lets the process map physical memory into its alias region without a
+             * system resource (svcMapPhysicalMemory), which the loader only grants 64-bit programs. */
+            constexpr bool IsVitaLayout() const { return m_vita_layout; }
+
+            /* Vita and 3DS ("ctr32") layouts: svcMapPhysicalMemory/svcUnmapPhysicalMemory into the
+             * alias region without a system resource. Dekopon-32 backs the 3DS's RAM there, leaving
+             * its 1 GiB heap to the emulator. */
+            constexpr bool CanMapPhysicalMemoryWithoutResource() const { return m_physical_memory_without_resource; }
 
             constexpr bool IsInAliasRegion(KProcessAddress addr, size_t size) const {
                 return this->Contains(addr, size) && m_region_starts[RegionType_Alias] <= addr && addr + size - 1 <= m_region_ends[RegionType_Alias] - 1;
