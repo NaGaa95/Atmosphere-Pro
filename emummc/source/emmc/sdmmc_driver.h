@@ -220,6 +220,7 @@ typedef struct _sdmmc_t
 	u32 venclkctl_tap;
 	u32 expected_rsp_type;
 	u64 last_dma_idx;
+	bool dma_memcpy; // The caller's buffer can't be used for DMA, copy from/to ours
 	u64 dma_addr_next;
 	u32 rsp[4];
 	u32 rsp3;

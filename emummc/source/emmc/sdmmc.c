@@ -29,8 +29,7 @@
 
 #define DPRINTF(...) //fprintf(stdout, __VA_ARGS__)
 
-sdmmc_accessor_t *_current_accessor = NULL;
-bool sdmmc_memcpy_buf = false;
+sdmmc_accessor_t *_current_accessor[SDMMC_4 + 1] = { NULL };
 extern bool custom_driver;
 
 static inline u32 unstuff_bits(u32 *resp, u32 start, u32 size)
@@ -83,8 +82,6 @@ intptr_t sdmmc_calculate_dma_addr(sdmmc_accessor_t *_this, void *buf, unsigned i
         }
     }
 
-	sdmmc_memcpy_buf = false;
-
     intptr_t admaaddr = (intptr_t)&_this->parent->dmaBuffers[dma_buf_idx].device_addr_buffer_masked[actual_buf_start - dma_buffer_start];
     return admaaddr;
 }
@@ -123,8 +120,6 @@ int sdmmc_calculate_dma_index(sdmmc_accessor_t *_this, void *buf, unsigned int n
         }
     }
 
-	sdmmc_memcpy_buf = false;
-
     return dma_buf_idx;
 }
 
@@ -157,7 +152,6 @@ int sdmmc_calculate_fitting_dma_index(sdmmc_accessor_t *_this, unsigned int num_
         }
     }
 
-	sdmmc_memcpy_buf = true;
     return dma_buf_idx;
 }
 

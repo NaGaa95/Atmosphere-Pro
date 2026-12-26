@@ -106,8 +106,8 @@ typedef struct _sdmmc_storage_t
 	int initialized;
 } sdmmc_storage_t;
 
-extern sdmmc_accessor_t *_current_accessor;
-extern bool sdmmc_memcpy_buf;
+// One for each controller, the eMMC and the SD card can be used at the same time.
+extern sdmmc_accessor_t *_current_accessor[SDMMC_4 + 1];
 
 int sdmmc_storage_end(sdmmc_storage_t *storage);
 int sdmmc_storage_read(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf);

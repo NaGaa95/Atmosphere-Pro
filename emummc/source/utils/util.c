@@ -21,8 +21,23 @@
 #include "fatal.h"
 #include "types.h"
 #include "../nx/counter.h"
-#include "../nx/svc.h"
 #include "../soc/t210.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include <switch/kernel/svc.h>
+
+_Alignas(4096) u8 working_buf[4096];
+
+typedef struct _log_ctx 
+{
+	u32 magic;
+	u32 sz;
+	u32 start;
+	u32 end;
+	char buf[];
+} log_ctx_t;
 
 typedef struct _io_mapping_t
 {
@@ -41,7 +56,7 @@ static inline uintptr_t _GetIoMapping(u64 io_addr, u64 io_size)
 
     if (emuMMC_ctx.fs_ver >= FS_VER_10_0_0) {
         u64 out_size;
-        if (svcQueryIoMapping(&vaddr, &out_size, aligned_addr, aligned_size) != 0) {
+        if (svcQueryMemoryMapping(&vaddr, &out_size, aligned_addr, aligned_size) != 0) {
             fatal_abort(Fatal_IoMapping);
         }
     } else {
@@ -116,4 +131,35 @@ void exec_cfg(u32 *base, const cfg_op_t *ops, u32 num_ops)
 {
 	for (u32 i = 0; i < num_ops; i++)
 		base[ops[i].off] = ops[i].val;
+}
+
+#define IRAM_LOG_CTX_ADDR 0x4003C000
+
+void log_iram(const char* fmt, ...) {
+	static const u32 max_log_sz = sizeof(working_buf) - sizeof(log_ctx_t);
+	static bool init_done = false;
+
+	log_ctx_t *log_ctx = (log_ctx_t*)working_buf;
+
+	smcCopyFromIram(working_buf, IRAM_LOG_CTX_ADDR, sizeof(working_buf));
+
+	if(!init_done){
+		init_done = true;
+		log_ctx->buf[0] = '\0';
+		log_ctx->magic = 0xaabbccdd;
+		log_ctx->start = 0;
+		log_ctx->end   = 0;
+	}
+
+	va_list args;
+	va_start(args, fmt);
+	int res = vsnprintf(log_ctx->buf + log_ctx->end, sizeof(working_buf) - sizeof(log_ctx_t) - log_ctx->end, fmt, args);
+	va_end(args);
+
+	if(res < 0 || log_ctx->start + res + 1 > max_log_sz) {
+		return;
+	}
+
+	log_ctx->end += res;
+	smcCopyToIram(IRAM_LOG_CTX_ADDR, working_buf, sizeof(working_buf));
 }

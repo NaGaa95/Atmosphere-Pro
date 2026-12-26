@@ -11,6 +11,9 @@ DATA		:=	data
 INCLUDES	:=	include
 EXEFS_SRC	:=	exefs_src
 
+# Shows errors on screen on Erista, exosphere takes care of Mariko.
+EMUMMC_INCLUDE_FATAL_PAYLOAD ?= 1
+
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 EMUMMCDIR ?= $(CURDIR)
 else
@@ -27,12 +30,15 @@ DEFINES := -DINNER_HEAP_SIZE=0x8000
 CFLAGS	:=	-Wall -O2 -ffunction-sections -fdata-sections -Wno-unused-function \
 			$(ARCH) $(DEFINES)
 
-CFLAGS	+=	$(INCLUDE) -D__SWITCH__
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DEMUMMC_HAS_FATAL_PAYLOAD=$(EMUMMC_INCLUDE_FATAL_PAYLOAD)
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(EMUMMCDIR)/emummc.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+
+LIBS := -lnx
+LIBDIRS := $(LIBNX)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 
@@ -40,7 +46,8 @@ export OUTPUT	:=	$(CURDIR)/$(TARGET)
 export TOPDIR	:=	$(EMUMMCDIR)
 
 export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
-			$(foreach dir,$(DATA),$(CURDIR)/$(dir))
+			$(foreach dir,$(DATA),$(CURDIR)/$(dir)) \
+			$(CURDIR)/source/fatal/out
 
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
@@ -48,6 +55,9 @@ CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
+ifeq ($(EMUMMC_INCLUDE_FATAL_PAYLOAD),1)
+	BINFILES += fatal_handler.bin
+endif
 
 ifeq ($(strip $(CPPFILES)),)
 	export LD	:=	$(CC)
@@ -81,9 +91,16 @@ else
 	export APP_JSON := $(TOPDIR)/$(CONFIG_JSON)
 endif
 
-.PHONY: $(BUILD) clean all
+.PHONY: $(BUILD) clean all fatal_handler
 
 all: $(BUILD)
+
+ifeq ($(EMUMMC_INCLUDE_FATAL_PAYLOAD),1)
+$(BUILD): fatal_handler
+endif
+
+fatal_handler:
+	@$(MAKE) --no-print-directory -C $(CURDIR)/source/fatal
 
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
@@ -92,6 +109,7 @@ $(BUILD):
 clean:
 	@echo clean ...
 	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).kip
+	@$(MAKE) --no-print-directory -C $(CURDIR)/source/fatal clean
 
 else
 .PHONY:	all

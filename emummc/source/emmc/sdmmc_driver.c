@@ -888,12 +888,14 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 	if (blkcnt >= 0xFFFF)
 		blkcnt = 0xFFFF;
 
-	u64 admaaddr = (u64)sdmmc_calculate_dma_addr(_current_accessor, req->buf, blkcnt);
+	sdmmc_accessor_t *accessor = _current_accessor[sdmmc->id];
+	u64 admaaddr = (u64)sdmmc_calculate_dma_addr(accessor, req->buf, blkcnt);
+	sdmmc->dma_memcpy = !admaaddr;
 	if (!admaaddr)
 	{
 		// buf is on a heap
-		int dma_idx = sdmmc_calculate_fitting_dma_index(_current_accessor, blkcnt);
-		admaaddr = (u64)&_current_accessor->parent->dmaBuffers[dma_idx].device_addr_buffer_masked[0];
+		int dma_idx = sdmmc_calculate_fitting_dma_index(accessor, blkcnt);
+		admaaddr = (u64)&accessor->parent->dmaBuffers[dma_idx].device_addr_buffer_masked[0];
 		sdmmc->last_dma_idx = dma_idx;
 	}
 
@@ -979,7 +981,7 @@ static int _sdmmc_execute_cmd_inner(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_
 		if (!_sdmmc_config_dma(sdmmc, &blkcnt, req))
 			return 0;
 
-		if(!sdmmc_memcpy_buf)
+		if (!sdmmc->dma_memcpy)
 		{
 			// Flush from/to phys
 			armDCacheFlush(req->buf, req->blksize * blkcnt);
@@ -988,7 +990,7 @@ static int _sdmmc_execute_cmd_inner(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_
 		{
 			if(req->is_write)
 			{
-				void* dma_addr = &_current_accessor->parent->dmaBuffers[sdmmc->last_dma_idx].device_addr_buffer[0];
+				void* dma_addr = &_current_accessor[sdmmc->id]->parent->dmaBuffers[sdmmc->last_dma_idx].device_addr_buffer[0];
 				memcpy(dma_addr, req->buf, req->blksize * blkcnt);
 
 				// Flush to phys
@@ -1027,14 +1029,14 @@ DPRINTF("rsp(%d): %08X, %08X, %08X, %08X\n", result,
 		{
 			if(!req->is_write)
 			{
-				if(!sdmmc_memcpy_buf)
+				if (!sdmmc->dma_memcpy)
 				{
 					// Flush from phys
 					armDCacheFlush(req->buf, req->blksize * blkcnt);
 				}
 				else
 				{
-					void* dma_addr = &_current_accessor->parent->dmaBuffers[sdmmc->last_dma_idx].device_addr_buffer[0];
+					void* dma_addr = &_current_accessor[sdmmc->id]->parent->dmaBuffers[sdmmc->last_dma_idx].device_addr_buffer[0];
 					// Flush from phys
 					armDCacheFlush(dma_addr, req->blksize * blkcnt);
 					// Copy to buffer
@@ -1223,7 +1225,6 @@ int sdmmc_init(sdmmc_t *sdmmc, u32 id, u32 power, u32 bus_width, u32 type, int p
 
 	const u32 trim_values_t210[] = { 2, 8, 3, 8 };
 	const u32 trim_values_t210b01[] = { 14, 13, 15, 13 };
-	const u32 *trim_values = sdmmc->t210b01 ? trim_values_t210b01 : trim_values_t210;
 
 	if (id > SDMMC_4 || id == SDMMC_3)
 		return 0;
@@ -1234,6 +1235,8 @@ int sdmmc_init(sdmmc_t *sdmmc, u32 id, u32 power, u32 bus_width, u32 type, int p
 	sdmmc->id = id;
 	sdmmc->clock_stopped = 1;
 	sdmmc->t210b01 = splGetSocType() == SplSocType_Mariko;
+
+	const u32 *trim_values = sdmmc->t210b01 ? trim_values_t210b01 : trim_values_t210;
 
 	// Do specific SDMMC HW configuration.
 	switch (id)
